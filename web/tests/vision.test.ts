@@ -247,6 +247,18 @@ describe("grading cases", () => {
     expect(out.some((x) => iou(x.quad, one) > 0.9)).toBe(true);
   });
 
+  it("carries a card it has lost along with the camera, not over its neighbours", () => {
+    const t = new Tracker(), at = (x: number, y: number) => box(x, y, 58, 81, 0);
+    let out: ReturnType<Tracker["update"]> = [], worst = 0;
+    for (let i = 0; i < 18; i++) { // about ten frames a second, as on a slow phone
+      const y = 300 - 14 * i, seen = [at(60, y), at(130, y), at(60, y + 95), at(130, y + 95)];
+      out = t.update((i < 12 ? seen : seen.slice(1)).map((quad) => ({ quad, score: 1 })), 1000 + i * 100);
+      const lost = out.find((x) => x.id === 1);
+      if (i >= 12 && lost) worst = Math.max(worst, Math.abs((lost.quad[0].y + lost.quad[2].y) / 2 - y));
+    }
+    expect(worst).toBeLessThan(6);
+  });
+
   it("does not take a tilted card for a case because it looked tall for a few frames", () => {
     const t = new Tracker(), one = box(100, 100, 58, 84, 0);
     for (let i = 0; i < 30; i++) {

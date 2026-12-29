@@ -64,9 +64,14 @@ export class Tracker {
       if (t.kind !== "cased" || t.casedScore === 0) t.kind = kind === "cased" ? "card" : kind;
     }
 
+    // A card lost from sight still moves with the camera, like the cards that can be seen.
+    // Slowing it down would leave its price hanging over whichever card comes next.
+    const moving = pairs.map(([ti]) => this.tracks[ti].velocity);
+    const camera = moving.length >= 2 ? { x: median(moving.map((v) => v.x)), y: median(moving.map((v) => v.y)) } : null;
     for (const ti of freeT) {
-      this.tracks[ti].quad = predicted[ti];
-      this.tracks[ti].velocity = { x: this.tracks[ti].velocity.x * 0.7, y: this.tracks[ti].velocity.y * 0.7 };
+      const t = this.tracks[ti];
+      t.quad = predicted[ti];
+      t.velocity = camera ? { ...camera } : { x: t.velocity.x * 0.7, y: t.velocity.y * 0.7 };
     }
     for (const di of freeD) {
       const quad = detections[di].quad;
