@@ -11,15 +11,22 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 
 #scanner { position: fixed; inset: 0 0 calc(var(--tabs) + env(safe-area-inset-bottom)); overflow: hidden; }
-#camera, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+#camera, #photo, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
 #camera { object-fit: cover; }
+#photo { object-fit: contain; background: var(--ink); }
 #scanner > header, #scanner > footer {
   position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between;
   padding: 16px max(18px, env(safe-area-inset-right)) 16px max(18px, env(safe-area-inset-left)); pointer-events: none;
 }
 #scanner > header { top: env(safe-area-inset-top); }
 #scanner > footer { bottom: 0; justify-content: center; }
-#scanner > footer button { pointer-events: auto; }
+#scanner > footer > * { pointer-events: auto; }
+#scanner > footer .button { display: none; min-height: 48px; font-size: 15px; }
+[data-photo] #scanner > footer { gap: 12px; }
+[data-photo] #scanner > footer .button { display: flex; }
+[data-photo] #toggle { display: none; }
+[data-photo] #live { background: #3a3f49; }
+[data-photo] #live::before { display: none; }
 
 #live {
   display: flex; align-items: center; gap: 9px; padding: 7px 15px 7px 13px; border-radius: 9px;
@@ -43,7 +50,10 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 #welcome { position: absolute; inset: 0; overflow-y: auto; display: flex; flex-direction: column; justify-content: safe flex-end; gap: 14px; padding: 28px; background: var(--ink); }
 #welcome h1 { font-size: 44px; letter-spacing: -0.03em; line-height: 1; }
 #welcome > p { max-width: 30ch; color: var(--muted); font-size: 18px; }
-#welcome .primary { margin-top: 10px; max-width: 420px; }
+#welcome .primary { margin-top: 10px; }
+#welcome > :is(.primary, .secondary) { flex: none; width: 100%; max-width: 420px; }
+#welcome #load { font-size: 14px; max-width: 42ch; }
+#welcome #load:empty { display: none; }
 #welcome #problem { max-width: 42ch; color: var(--low); font-size: 15px; }
 #welcome #problem:empty { display: none; }
 body:not([data-state="idle"]) #welcome, [data-state="idle"] #scanner > :is(header, footer) { display: none; }

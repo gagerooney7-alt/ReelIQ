@@ -18,6 +18,8 @@ export class Overlay {
   private captured = 0;
   private lastDraw = 0;
   private video = { width: 1, height: 1 };
+  /** A camera picture fills the screen; a photo is shown whole. */
+  whole = false;
 
   constructor(private canvas: HTMLCanvasElement, private controls: HTMLElement[]) {
     this.ctx = canvas.getContext("2d")!;
@@ -108,7 +110,7 @@ export class Overlay {
 
   private toView(q: Quad): Quad {
     const { clientWidth: w, clientHeight: h } = this.canvas;
-    const k = Math.max(w / this.video.width, h / this.video.height); // object-fit: cover
+    const k = Math[this.whole ? "min" : "max"](w / this.video.width, h / this.video.height); // object-fit: contain or cover
     const dx = (w - this.video.width * k) / 2, dy = (h - this.video.height * k) / 2;
     return q.map((p) => ({ x: p.x * k + dx, y: p.y * k + dy })) as Quad;
   }

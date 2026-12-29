@@ -1,3 +1,4 @@
+import { about } from "#backend";
 import { button, el, type Sheet } from "./dom";
 
 /** What the colors and labels mean, in the order people meet them. */
@@ -18,7 +19,7 @@ export function helpSheet(sheet: Sheet) {
       row("graded", "White label", "A graded card, with its grade. The price is for that grade")),
     el("h3", "", "If a card isn't recognized"),
     el("ul", "tips", el("li", "", "Move closer, so it fills more of the screen."), el("li", "", "Tilt it away from lights to avoid glare."),
-      el("li", "", "Use a background that is a different color from the card's edge."), el("li", "", "Pokémon, Magic and Yu-Gi-Oh! cards are supported so far.")),
+      el("li", "", "Use a background that is a different color from the card's edge."), el("li", "", about.games)),
     el("div", "actions", button("Got it", "primary", () => sheet.close())),
   ]);
 }

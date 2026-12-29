@@ -1,7 +1,7 @@
 import type { Card, Graded, Market } from "../types";
 
 export type Option = { key: "quick" | "fair" | "patient"; price: number; sell_7d: number | null };
-export type Plan = { title: string; description: string; basis: Market["price"]["basis"]; comps: number; options: Option[] };
+export type Plan = { title: string; description: string; basis: Market["price"]["basis"]; comps: number; as_of?: string; options: Option[] };
 export type EbayListing = {
   id: string; status: "active" | "sold" | "unsold"; title: string; price: number | null; url: string; image: string | null;
   watchers: number; listed_at: string | null; ended_at: string | null; card: Card | null; grade: string | null; market: number | null;

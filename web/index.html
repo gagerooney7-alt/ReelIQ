@@ -13,6 +13,7 @@
   <body data-state="idle" data-tab="scan">
     <main id="scanner">
       <video id="camera" playsinline muted></video>
+      <canvas id="photo" hidden></canvas>
       <canvas id="overlay"></canvas>
       <header>
         <span id="live" role="status">LIVE</span>
@@ -20,7 +21,11 @@
         <button id="help" aria-label="How it works">?</button>
       </header>
       <p id="notice" role="status"></p>
-      <footer><button id="toggle"><i></i></button></footer>
+      <footer>
+        <button id="toggle"><i></i></button>
+        <label id="another" class="button secondary">Another photo<input type="file" accept="image/*" class="sr" data-photo-input /></label>
+        <button id="leave" class="button secondary">Use camera</button>
+      </footer>
       <section id="welcome">
         <h1>CompHound</h1>
         <p>See what your trading cards sell for, just by pointing your camera at them.</p>
@@ -30,6 +35,8 @@
           <li>Tap a card to save it or sell it</li>
         </ol>
         <button id="start" class="primary">Start scanning</button>
+        <label class="button secondary">Scan a photo<input type="file" accept="image/*" class="sr" data-photo-input /></label>
+        <p id="load" role="status"></p>
         <p id="problem" role="alert"></p>
       </section>
     </main>

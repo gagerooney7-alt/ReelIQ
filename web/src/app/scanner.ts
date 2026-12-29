@@ -2,16 +2,19 @@ import type { FromWorker, LiveTrack, ToWorker } from "../types";
 import { Overlay } from "./overlay";
 
 const FRAME_GAP = 32; // fastest analysis rate, in ms per frame; the overlay draws at display rate
+const PHOTO_GAP = 150; // a photo does not change, so it needs fewer looks
 
 export type ScannerEvents = {
   onCount(total: number): void;
   onService(online: boolean): void;
   onReady(): void;
+  onFailed(): void; // the background worker could not be loaded
 };
 
 /** Pumps camera frames to the vision worker and its results to the overlay. */
 export class Scanner {
-  private worker = new Worker(new URL("../vision/worker.ts", import.meta.url), { type: "module" });
+  private worker: Worker | null = null;
+  private photo: HTMLCanvasElement | null = null; // scanned in place of the camera
   private overlay: Overlay;
   private stream: MediaStream | null = null;
   private busy = true; // until the worker has loaded
@@ -21,13 +24,44 @@ export class Scanner {
   private gap = FRAME_GAP;
   private seen = new Set<string>();
 
-  constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, controls: HTMLElement[], private events: ScannerEvents) {
+  constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, controls: HTMLElement[], private events: ScannerEvents, boot: () => Promise<Worker>) {
     this.overlay = new Overlay(canvas, controls);
-    this.worker.onmessage = ({ data }: MessageEvent<FromWorker>) => this.receive(data);
+    boot().then((w) => {
+      this.worker = w;
+      w.onmessage = ({ data }: MessageEvent<FromWorker>) => this.receive(data);
+    }).catch(() => events.onFailed());
+  }
+
+  /** Scan a photo instead of the camera, or with null go back to the camera. */
+  async use(file: File | null, canvas: HTMLCanvasElement) {
+    this.pause();
+    this.send({ type: "reset" });
+    this.overlay.clear();
+    this.overlay.whole = !!file;
+    this.photo = null;
+    canvas.hidden = !file;
+    if (!file) return;
+    const image = new Image(); // unlike createImageBitmap, this opens every format the phone can show, the right way up
+    image.src = URL.createObjectURL(file);
+    try {
+      await image.decode();
+      const k = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = Math.round(image.naturalWidth * k);
+      canvas.height = Math.round(image.naturalHeight * k);
+      const ctx = canvas.getContext("2d")!;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      this.photo = canvas;
+      this.stream?.getTracks().forEach((t) => t.stop());
+      this.stream = this.video.srcObject = null;
+    } finally {
+      URL.revokeObjectURL(image.src);
+    }
   }
 
   async start() {
     this.wanted = true;
+    if (this.photo) return this.run();
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("", "InsecureContext");
     this.stream ??= await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -44,6 +78,10 @@ export class Scanner {
       if (this.wanted) throw e; // otherwise it was paused before it got going
     }
     if (!this.wanted) return this.video.pause();
+    this.run();
+  }
+
+  private run() {
     if (this.running) return;
     this.running = true;
     this.loop();
@@ -81,11 +119,11 @@ export class Scanner {
 
   private async pump() {
     const now = performance.now();
-    if (this.busy || now - this.lastSent < this.gap || this.video.readyState < 2) return;
+    if (this.busy || now - this.lastSent < this.gap || (!this.photo && this.video.readyState < 2)) return;
     this.busy = true;
     this.lastSent = now;
     try {
-      const bitmap = await createImageBitmap(this.video);
+      const bitmap = await createImageBitmap(this.photo ?? this.video);
       this.send({ type: "frame", bitmap, time: now }, [bitmap]);
     } catch {
       this.busy = false; // the video was not ready; try again next tick
@@ -98,7 +136,7 @@ export class Scanner {
     else {
       this.busy = false;
       // Keep analysis under about half the time, so slower phones stay cool and responsive.
-      this.gap = 0.9 * this.gap + 0.1 * Math.max(FRAME_GAP, m.ms * 2);
+      this.gap = 0.9 * this.gap + 0.1 * Math.max(this.photo ? PHOTO_GAP : FRAME_GAP, m.ms * 2);
       if (!this.running) return;
       this.overlay.update(m.tracks, m.width, m.height, m.time);
       const before = this.seen.size;
@@ -108,6 +146,6 @@ export class Scanner {
   }
 
   private send(m: ToWorker, transfer: Transferable[] = []) {
-    this.worker.postMessage(m, transfer);
+    this.worker?.postMessage(m, transfer);
   }
 }

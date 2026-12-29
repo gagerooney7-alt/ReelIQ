@@ -48,6 +48,21 @@ cd web && npm install && npm run dev
 | Track eBay listings | Every 6 hours | `python -m reeliq.market.ebay` |
 | Refit the 7-day model | Weekly | `python -m reeliq.market.train` |
 
+### Without a server
+
+`npm run build:solo` makes a version that does everything on the phone, as plain files in `web/dist-solo`
+that any static HTTPS host can serve. It knows Pokémon only, its prices are a snapshot whose date the app
+shows, and it has no graded prices, 7-day chance or eBay account. It can also scan a photo.
+
+```sh
+cd backend && pip install -e .[ondevice] && python -m reeliq.ondevice --prices   # about 10 minutes, needs the artwork index
+cd web && npm run build:solo
+```
+
+`web/src/local/` holds its TypeScript copy of the server's recognition. On the same 144 damaged pictures it named
+89 of 120 cards and the server 86, both read all 24 graded pictures, and neither gave a wrong answer. The first visit
+downloads about 50 MB, which the browser then keeps.
+
 ## Where the numbers come from
 
 **Price.** With at least three tracked sales in 90 days, the price is their recency-weighted median.

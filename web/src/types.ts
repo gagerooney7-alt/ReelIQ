@@ -2,7 +2,7 @@ import type { Point, Quad } from "./vision/geometry";
 
 export type Market = {
   price: { value: number | null; basis: "sold_comps" | "market_reference" | "any_service_reference" | "none"; comps: number;
-           low: number | null; high: number | null };
+           low: number | null; high: number | null; as_of?: string };
   sell_7d: { probability: number | null; low: number | null; high: number | null;
              kind: "model_prediction"; listings: number; sales: number; reason: string | null };
 };

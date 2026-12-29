@@ -6,12 +6,14 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
+    "build:solo": "tsc --noEmit && vite build --mode solo",
     "test": "vitest run"
   },
   "dependencies": {
     "@techstark/opencv-js": "^5.0.0-release.1"
   },
   "devDependencies": {
+    "onnxruntime-web": "^1.23.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"

@@ -18,6 +18,9 @@ dependencies = [
   "uvicorn[standard]",
 ]
 
+[project.optional-dependencies]
+ondevice = ["onnx"]
+
 [dependency-groups]
 dev = ["pytest"]
 

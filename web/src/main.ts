@@ -1,3 +1,4 @@
+import { about, boot, type Progress } from "#backend";
 import "./style.css";
 import { CardsTab, cardSheet, type Go } from "./app/cards";
 import { Sheet, toast } from "./app/dom";
@@ -13,7 +14,7 @@ const LEARNED = "reeliq.learned"; // set once someone has tapped a card, which e
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const live = $("live"), toggle = $<HTMLButtonElement>("toggle"), notice = $("notice");
-let paused = false, started = false, ready = false, online = true, found = 0, tab: Tab = "scan";
+let paused = false, started = false, ready = false, online = true, failed = false, photo = false, found = 0, loading = 0, tab: Tab = "scan";
 
 const store = new Store(), sheet = new Sheet();
 const go: Go = { tab: show, sell: (card) => void flow.start(card) };
@@ -21,19 +22,25 @@ const selling = new SellingTab($("selling-list"), store, sheet, go);
 const cards = new CardsTab($("cards-list"), store, sheet, go, (c) => selling.selling(c.card.id, c.graded));
 const flow = new SellFlow(sheet, store, () => selling.ebay(), () => show("selling"));
 
-const scanner = new Scanner($<HTMLVideoElement>("camera"), $<HTMLCanvasElement>("overlay"), [live, $("counter"), $("help"), toggle], {
+const scanner = new Scanner($<HTMLVideoElement>("camera"), $<HTMLCanvasElement>("overlay"), [live, $("counter"), $("help"), toggle, $("another"), $("leave"), notice], {
   onCount: (n) => { found = n; $("count").textContent = String(n); refresh(); },
   onService: (v) => { online = v; refresh(); },
   onReady: () => { ready = true; refresh(); },
-});
+  onFailed: () => { failed = true; refresh(); },
+}, () => boot((p: Progress) => {
+  const now = Math.min(99, Math.floor((100 * p.loaded) / p.total));
+  if (now !== loading) { loading = now; refresh(); }
+}));
 
 function refresh() {
   document.body.dataset.state = !started ? "idle" : paused ? "paused" : "live";
-  live.textContent = paused ? "PAUSED" : "LIVE";
+  document.body.toggleAttribute("data-photo", photo);
+  live.textContent = photo ? "PHOTO" : paused ? "PAUSED" : "LIVE";
+  $("load").textContent = failed ? about.offline : ready || !loading ? about.start && !ready ? about.start : "" : `Loading the card library, ${loading}%. ${about.start}`;
   toggle.setAttribute("aria-label", paused ? "Resume scanning" : "Pause scanning");
   if (!started) return;
-  notice.textContent = !ready ? "Starting scanner" : !online ? "Can't reach the pricing service. Retrying."
-    : localStorage.getItem(LEARNED) ? "" : found ? "Tap a card to save or sell it" : "Point the camera at your cards";
+  notice.textContent = failed ? about.offline : !ready ? loading ? `Loading the card library, ${loading}%` : "Starting scanner" : !online ? about.offline
+    : localStorage.getItem(LEARNED) ? "" : found ? "Tap a card to save or sell it" : photo ? "Looking for cards" : "Point the camera at your cards";
 }
 
 /** The camera runs only while the scanner is in front of the user. */
@@ -79,6 +86,7 @@ function lost(e: unknown) {
 }
 
 function explain(name: string): string {
+  if (about.blocked && (name === "NotAllowedError" || name === "InsecureContext")) return about.blocked;
   if (name === "NotAllowedError") return "Camera access is off. Allow it for this site in your browser settings, then try again.";
   if (name === "NotFoundError") return "No camera was found on this device.";
   if (name === "NotReadableError") return "Another app is using the camera. Close it, then try again.";
@@ -87,6 +95,26 @@ function explain(name: string): string {
 }
 
 $("start").onclick = () => void start();
+for (const input of document.querySelectorAll<HTMLInputElement>("input[data-photo-input]")) input.onchange = async () => {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  $("problem").textContent = "";
+  try {
+    await scanner.use(file, $<HTMLCanvasElement>("photo"));
+    photo = true;
+    paused = false;
+    await start();
+  } catch { await leave(); $("problem").textContent = "That photo could not be opened. Try another one."; }
+};
+$("leave").onclick = async () => { await leave(); void start(); };
+
+/** Back from a photo to the start screen. */
+async function leave() {
+  await scanner.use(null, $<HTMLCanvasElement>("photo"));
+  photo = started = false;
+  refresh();
+}
 $("help").onclick = () => { helpSheet(sheet); camera(); };
 toggle.onclick = () => { paused = !paused; refresh(); camera(); };
 $("overlay").onclick = (e) => {

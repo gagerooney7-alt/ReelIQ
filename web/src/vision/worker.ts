@@ -2,8 +2,9 @@
 import cvModule from "@techstark/opencv-js";
 import type { CardResult, FromWorker, Kind, ToWorker } from "../types";
 import { detectCards } from "./detect";
-import { project, type Quad } from "./geometry";
+import { centroid, dist, project, type Point, type Quad } from "./geometry";
 import { RecognitionQueue, type Look } from "./queue";
+import type { Answer, Ask } from "../local/recognizer";
 import { Tracker, type Track } from "./track";
 
 const DETECT_SIDE = 480;
@@ -11,6 +12,7 @@ const CROP_W = 480, CROP_H = 670;
 const MARGIN_X = 53, MARGIN_Y = 308; // room for a grading label above or below; keep in step with graded.py
 const CASE_H = 810; // height of a crop that shows a whole grading case
 const MAX_REQUESTS = 2, CROPS_PER_REQUEST = 4;
+const MAX_WAITING = 6; // crops queued for a recognizer on this device, which answers them one by one
 const EDGE = 6; // px at detection size
 const MIN_SHARPNESS = 20; // at half size: soft but readable cards score 50+, out-of-focus ones about 6
 const STILL = 0.6; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
@@ -32,14 +34,22 @@ let lastThumb: Uint8ClampedArray | null = null;
 let tracks: Track[] = [];
 let requests = 0;
 let online = true;
+let device: MessagePort | null = null; // a recognizer on this device; without one, the server is asked
 
-async function init() {
+/** Begin scanning the frames sent to this worker. */
+export async function start(recognizer: MessagePort | null = null) {
+  device = recognizer;
+  if (device) device.onmessage = ({ data }: MessageEvent<Answer>) => {
+    requests--;
+    if (data.failed) queue.failed(data.id, performance.now()); else queue.answer(data.id, data.result, performance.now());
+  };
+  self.onmessage = receive;
   cv = await (cvModule as any);
   if (!cv.Mat) await new Promise<void>((r) => (cv.onRuntimeInitialized = () => r()));
   post({ type: "ready" });
 }
 
-self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
+function receive({ data }: MessageEvent<ToWorker>) {
   if (data.type === "reset") {
     tracker.reset();
     tracks = [];
@@ -77,7 +87,7 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       velocity: { x: t.velocity.x / scale, y: t.velocity.y / scale }, result: queue.result(t.id),
     })),
   });
-};
+}
 
 /** Compares with the last frame actually processed, so slow drift still triggers an update. */
 function isRepeat(): boolean {
@@ -103,7 +113,7 @@ function labelInView(q: Quad): boolean {
 }
 
 function sendForRecognition(bitmap: ImageBitmap, up: number) {
-  if (requests >= MAX_REQUESTS) return;
+  if (requests >= (device ? MAX_WAITING : MAX_REQUESTS)) return;
   const now = performance.now();
   const visible = tracks.filter((t) => t.lastSeen >= tracks.reduce((m, x) => Math.max(m, x.lastSeen), 0));
   // A card cut off by the edge of the frame cannot be read; wait until all of it is in view.
@@ -117,21 +127,35 @@ function sendForRecognition(bitmap: ImageBitmap, up: number) {
   const batch: Crop[] = [];
   for (const id of due) {
     const track = visible.find((t) => t.id === id)!;
-    const crop = rectify(track.quad.map((p) => ({ x: p.x * up, y: p.y * up })) as Quad, track.kind);
+    const large = (q: Quad) => q.map((p) => ({ x: p.x * up, y: p.y * up })) as Quad;
+    const crop = rectify(large(track.quad), track.kind, neighbours(track, visible).map((t) => large(t.quad)));
     if (!crop) continue;
     const look = { ...crop.look, labelInView: labelInView(track.quad) };
     if (look.sharpness >= MIN_SHARPNESS && queue.offer(id, look, now)) batch.push({ id, image: crop.image, kind: track.kind });
   }
-  if (batch.length) void request(batch);
+  if (!device) { if (batch.length) void request(batch); return; }
+  for (const { id, kind, image } of batch) {
+    requests++;
+    const pixels = image.data.buffer as ArrayBuffer;
+    device.postMessage({ id, kind, width: image.width, height: image.height, pixels } satisfies Ask, [pixels]);
+  }
+}
+
+/** Other cards lying next to this one. Only a whole card's length away, so never the label or case of this card. */
+function neighbours(card: Track, visible: Track[]): Track[] {
+  const size = (q: Quad) => dist(q[0], q[3]), own = size(card.quad), middle = centroid(card.quad);
+  return visible.filter((t) => t !== card && (t.kind === "card" || t.kind === "cased")
+    && Math.abs(size(t.quad) / own - 1) < 0.25 && dist(centroid(t.quad), middle) > 0.68 * own);
 }
 
 type Crop = { id: number; image: ImageData; kind: Kind };
 
 /**
  * Undo perspective so every card arrives flat, upright (or upside down) and the same size.
- * A card comes with a margin around it, because a grading label sits outside the card.
+ * A card comes with a margin around it, because a grading label sits outside the card. Neighbouring
+ * cards in that margin are painted over, which saves reading their text to find out it is no label.
  */
-function rectify(q: Quad, kind: Kind): { image: ImageData; look: Omit<Look, "labelInView"> } | null {
+function rectify(q: Quad, kind: Kind, others: Quad[]): { image: ImageData; look: Omit<Look, "labelInView"> } | null {
   const mx = kind === "case" ? 0 : MARGIN_X, my = kind === "case" ? 0 : MARGIN_Y;
   const cardH = kind === "case" ? CASE_H : CROP_H, w = CROP_W + 2 * mx, h = cardH + 2 * my;
   const corners = [[-mx, -my], [CROP_W + mx, -my], [CROP_W + mx, cardH + my], [-mx, cardH + my]]
@@ -150,6 +174,7 @@ function rectify(q: Quad, kind: Kind): { image: ImageData; look: Omit<Look, "lab
   let gray: any;
   try {
     cv.warpPerspective(src, out, m, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+    if (my && others.length) paintOver(out, others.map((o) => o.map((p) => ({ x: p.x - x0, y: p.y - y0 }))), m.data64F, inner);
     cv.cvtColor(out, all, cv.COLOR_RGBA2GRAY);
     gray = all.roi(inner);
     cv.resize(gray, half, new cv.Size(CROP_W / 2, cardH / 2), 0, 0, cv.INTER_AREA);
@@ -162,6 +187,27 @@ function rectify(q: Quad, kind: Kind): { image: ImageData; look: Omit<Look, "lab
   } finally {
     for (const x of [src, from, to, m, out, all, gray, half, lap, mean, std]) x?.delete();
   }
+}
+
+/** Covers other cards in the margin with the margin's average colour. `m` maps their corners into the picture. */
+function paintOver(out: any, others: Point[][], m: Float64Array, inner: any) {
+  const cards = cv.Mat.zeros(out.rows, out.cols, cv.CV_8UC1), rest = new cv.Mat();
+  for (const o of others) {
+    const c = centroid(o as Quad), points = o.flatMap((p) => { // a little larger, to cover the edges as well
+      const x = c.x + (p.x - c.x) * 1.05, y = c.y + (p.y - c.y) * 1.05, k = m[6] * x + m[7] * y + m[8];
+      return [Math.round((m[0] * x + m[1] * y + m[2]) / k), Math.round((m[3] * x + m[4] * y + m[5]) / k)];
+    });
+    const poly = cv.matFromArray(4, 1, cv.CV_32SC2, points);
+    cv.fillConvexPoly(cards, poly, new cv.Scalar(255));
+    poly.delete();
+  }
+  const own = cards.roi(inner);
+  own.setTo(new cv.Scalar(0));
+  cv.bitwise_not(cards, rest);
+  const hole = rest.roi(inner);
+  hole.setTo(new cv.Scalar(0));
+  out.setTo(cv.mean(out, rest), cards);
+  for (const x of [cards, rest, own, hole]) x.delete();
 }
 
 /** 256 bits saying where brightness falls from left to right. `least` ignores changes too small to matter. */
@@ -201,5 +247,3 @@ async function request(batch: Crop[]) {
 function setOnline(v: boolean) {
   if (v !== online) post({ type: "service", online: (online = v) });
 }
-
-void init();

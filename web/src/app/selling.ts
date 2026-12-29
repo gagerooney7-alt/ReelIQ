@@ -1,6 +1,7 @@
 import type { Card, Graded } from "../types";
 import { advise, type Advice } from "./advice";
-import { api, ApiError, type Ebay } from "./api";
+import { api } from "#backend";
+import { ApiError, type Ebay } from "./api";
 import type { Go } from "./cards";
 import { button, el, field, gradeBadge, moneyInput, thumb, toast, type Sheet } from "./dom";
 import { ago, cardKey, cardLine, daysSince, money } from "./format";
