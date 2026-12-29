@@ -1,6 +1,6 @@
 {
-  "name": "ReelIQ",
-  "short_name": "ReelIQ",
+  "name": "CompHound",
+  "short_name": "CompHound",
   "description": "Live trading card prices through your camera.",
   "start_url": "/",
   "display": "standalone",

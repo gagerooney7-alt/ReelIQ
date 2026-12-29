@@ -1,9 +1,11 @@
-# ReelIQ
+# CompHound
 
-Point a phone at a table or binder of trading cards. ReelIQ boxes every card in the live
+Point a phone at a table or binder of trading cards. CompHound boxes every card in the live
 camera view and shows two things on each: what it sells for, and the chance it sells within 7 days.
 Graded cards are marked with their grade and priced for that grade. The Selling tab helps you list a
 card at a realistic price and follow it until it sells.
+
+The code, settings and database still use the project's first name, `reeliq`.
 
 ## How it works
 
@@ -61,7 +63,7 @@ It shows N/A unless:
 - the card itself has at least 5 tracked listings and 2 sales, with a reasonably narrow estimate.
 
 **A new install therefore shows N/A for the 7-day chance.** eBay's completed-sales API is limited to
-approved partners, so ReelIQ measures time-to-sale itself by watching listings for scanned cards. Set
+approved partners, so CompHound measures time-to-sale itself by watching listings for scanned cards. Set
 `REELIQ_EBAY_CLIENT_ID` and `REELIQ_EBAY_CLIENT_SECRET` (free at developer.ebay.com), run the tracker
 on schedule, and expect several weeks before the first model passes validation.
 

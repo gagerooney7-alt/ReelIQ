@@ -1,4 +1,4 @@
--- ReelIQ schema. Idempotent: safe to run on every start.
+-- CompHound schema. Idempotent: safe to run on every start.
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 

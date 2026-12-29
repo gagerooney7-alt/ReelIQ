@@ -54,7 +54,7 @@ async def lifespan(app: FastAPI):
     app.state.pool.close()
 
 
-app = FastAPI(title="ReelIQ", lifespan=lifespan)
+app = FastAPI(title="CompHound", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=2000)
 app.include_router(selling)
 
