@@ -1,0 +1,32 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment: { POSTGRES_USER: reeliq, POSTGRES_PASSWORD: reeliq, POSTGRES_DB: reeliq }
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U reeliq"], interval: 3s, retries: 20 }
+
+  app:
+    build: .
+    environment:
+      REELIQ_DATABASE_URL: postgresql://reeliq:reeliq@db:5432/reeliq
+      REELIQ_EBAY_CLIENT_ID: ${REELIQ_EBAY_CLIENT_ID:-}
+      REELIQ_EBAY_CLIENT_SECRET: ${REELIQ_EBAY_CLIENT_SECRET:-}
+      REELIQ_EBAY_REDIRECT_NAME: ${REELIQ_EBAY_REDIRECT_NAME:-}
+      REELIQ_SECRET_KEY: ${REELIQ_SECRET_KEY:-}
+      REELIQ_EBAY_API_URL: ${REELIQ_EBAY_API_URL:-https://api.ebay.com}
+      REELIQ_EBAY_AUTH_URL: ${REELIQ_EBAY_AUTH_URL:-https://auth.ebay.com}
+      REELIQ_PRICECHARTING_TOKEN: ${REELIQ_PRICECHARTING_TOKEN:-}
+    volumes: ["models:/app/backend/models"]
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["127.0.0.1:8000:8000"]
+
+  # Phones only allow camera access over HTTPS. Set DOMAIN to a name pointing at this machine.
+  https:
+    image: caddy:2
+    profiles: ["https"]
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to app:8000
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+    depends_on: [app]
+
+volumes: { db: {}, models: {}, caddy: {} }

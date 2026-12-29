@@ -1,0 +1,30 @@
+{
+  "artwork": {
+    "weights": {
+      "visual": 1.3999797881841445,
+      "lead": 2.515664209085896,
+      "no_visual": 0.0,
+      "name": 0.0,
+      "name_exact": 0.0,
+      "number_exact": 0.0,
+      "number_loose": 0.0,
+      "number_conflict": 0.0,
+      "name_and_number": 0.0
+    },
+    "none": 7.7581539622950055
+  },
+  "full": {
+    "weights": {
+      "visual": 1.2932714602886395,
+      "lead": 1.615566327230075,
+      "no_visual": 2.3274113013745334,
+      "name": 2.5167325936477374,
+      "name_exact": 2.7327391070173364,
+      "number_exact": 2.4928697435239253,
+      "number_loose": 1.1079972593530243,
+      "number_conflict": -2.2639283156541756,
+      "name_and_number": 4.666155103471824
+    },
+    "none": 10.068466775376875
+  }
+}
