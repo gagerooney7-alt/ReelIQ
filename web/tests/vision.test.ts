@@ -247,6 +247,22 @@ describe("grading cases", () => {
     expect(out.some((x) => iou(x.quad, one) > 0.9)).toBe(true);
   });
 
+  it("does not take a tilted card for a case because it looked tall for a few frames", () => {
+    const t = new Tracker(), one = box(100, 100, 58, 84, 0);
+    for (let i = 0; i < 30; i++) {
+      const out = t.update([{ quad: one, kind: i % 6 < 3 ? "card" : "case", score: 1 }], 1000 + i * 40);
+      expect(out.every((x) => x.kind === "card")).toBe(true);
+    }
+  });
+
+  it("never averages a case with the card inside it", () => {
+    const t = new Tracker(), card = box(100, 122, 80, 113, 0), whole = box(114, 108, 104, 150, 0); // an outline seen off-centre
+    for (let i = 0; i < 30; i++) {
+      const out = t.update([i % 3 === 1 ? { quad: whole, kind: "case", score: 1 } : { quad: card, kind: "cased", score: 1 }], 1000 + i * 40);
+      for (const x of out) expect(Math.max(iou(x.quad, card), iou(x.quad, whole))).toBeGreaterThan(0.9);
+    }
+  });
+
   it("keeps one identity whether the detector sees the case, the card in it, or both", () => {
     const t = new Tracker(), whole = box(100, 150, 80, 135, 0), inner = box(100, 167, 63, 88, 0);
     const seen = [["case", whole], ["case", whole], ["case", whole], ["cased", inner], ["case", whole], ["cased", inner], ["card", inner]] as const;

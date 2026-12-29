@@ -56,6 +56,8 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
     tracker.reset();
     lastThumb = null;
   }
+  // Shrinking without averaging leaves jagged edges, which the detector then mistakes for outlines.
+  smallCtx.imageSmoothingQuality = "high"; // resizing a canvas resets this
   smallCtx.drawImage(bitmap, 0, 0, w, h);
   if (isRepeat() && tracks.length) tracks = tracker.hold(time);
   else tracks = tracker.update(detectCards(cv, smallCtx.getImageData(0, 0, w, h)), time);

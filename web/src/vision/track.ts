@@ -7,6 +7,7 @@ export type Track = {
   quad: Quad; // the card itself, or the whole case when kind is "case"
   kind: Kind;
   casedScore: number;
+  outlineScore: number;
   velocity: Point; // px per ms
   hits: number;
   confirmed: boolean;
@@ -19,6 +20,7 @@ const CAMERA_GAIN = 0.75;
 const TENTATIVE_TTL = 200;
 const CONFIRMED_TTL = 700;
 const CASED = 4, CASED_MAX = 12; // evidence for a case: +2 per sighting, -1 per sighting of the card without one
+const OUTLINE = 6; // a tilted card can look as tall as a case for a few frames, so it takes this many in a row
 
 /** Multi-object tracker: motion prediction, two-stage matching, jitter-free smoothing. */
 export class Tracker {
@@ -53,7 +55,9 @@ export class Tracker {
     }
     this.match(predicted, detections, freeT, freeD, (ti, di) => pairs.push([ti, di]));
     for (const [ti, di] of pairs) {
-      const t = this.tracks[ti], kind = detections[di].kind ?? "card";
+      const t = this.tracks[ti], seen = detections[di].kind ?? "card";
+      t.outlineScore = seen === "case" ? t.outlineScore + 1 : 0;
+      const kind = seen === "case" && t.kind !== "case" && t.outlineScore < OUTLINE ? "card" : seen;
       this.apply(t, predicted[ti], detections[di].quad, now, dt);
       if (kind === "cased") this.sawCase(t);
       else if (kind === "card") t.casedScore = Math.max(0, t.casedScore - 1);
@@ -71,7 +75,7 @@ export class Tracker {
       if (this.tracks.some((t) => iou(t.quad, quad) > 0.3 && area(quad) > 0.6 * area(t.quad))) continue;
       this.tracks.push({
         id: this.nextId++, quad, kind: detections[di].kind === "cased" ? "card" : detections[di].kind ?? "card",
-        casedScore: detections[di].kind === "cased" ? 2 : 0, velocity: { x: 0, y: 0 }, hits: 1,
+        casedScore: detections[di].kind === "cased" ? 2 : 0, outlineScore: 0, velocity: { x: 0, y: 0 }, hits: 1,
         confirmed: false, lastSeen: now, firstSeen: now,
       });
     }
@@ -142,6 +146,8 @@ export class Tracker {
       const size = Math.sqrt(area(p)), ratio = area(q) / area(p);
       const gap = dist(centroid(p), centroid(q)) / size;
       if (gap > 0.6 || ratio < 0.5 || ratio > 2) continue;
+      // A whole case and the card in it overlap a lot. Averaging the two would give a box that is neither.
+      if ((detections[d].kind === "case") !== (this.tracks[t].kind === "case") && Math.abs(Math.log(ratio)) > 0.25) continue;
       pairs.push({ t, d, cost: gap + (1 - iou(p, q)) + 0.3 * Math.abs(Math.log(ratio)) });
     }
     pairs.sort((a, b) => a.cost - b.cost);

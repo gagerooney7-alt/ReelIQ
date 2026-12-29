@@ -146,6 +146,7 @@ Known limits:
 
 - Reprints with identical artwork need a readable card number. Move closer if a box stays unlabelled.
 - All three wrong answers were such reprints: the right card name, but another set.
+- **1st Edition stamps are not detected.** A 1st Edition card gets the price of the ordinary print, which can be far too low.
 - Finish (normal, holo, reverse) is not detected. The normal price is used if there is one, otherwise the lowest.
 - Condition is not assessed. Prices assume a typical ungraded copy.
 - Overlapping cards, and cards on a background of the same colour, may not be detected.
