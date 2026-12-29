@@ -1,0 +1,98 @@
+import type { FromWorker, LiveTrack, ToWorker } from "../types";
+import { Overlay } from "./overlay";
+
+const FRAME_GAP = 60; // ms between analysed frames; the overlay still draws at display rate
+
+export type ScannerEvents = {
+  onCount(total: number): void;
+  onService(online: boolean): void;
+  onReady(): void;
+};
+
+/** Pumps camera frames to the vision worker and its results to the overlay. */
+export class Scanner {
+  private worker = new Worker(new URL("../vision/worker.ts", import.meta.url), { type: "module" });
+  private overlay: Overlay;
+  private stream: MediaStream | null = null;
+  private busy = true; // until the worker has loaded
+  private running = false;
+  private lastSent = 0;
+  private seen = new Set<number>();
+
+  constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, private events: ScannerEvents) {
+    this.overlay = new Overlay(canvas);
+    this.worker.onmessage = ({ data }: MessageEvent<FromWorker>) => this.receive(data);
+  }
+
+  async start() {
+    if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("", "InsecureContext");
+    this.stream ??= await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    });
+    this.video.srcObject = this.stream;
+    await this.video.play();
+    this.running = true;
+    this.loop();
+  }
+
+  pause() {
+    this.running = false;
+    this.video.pause();
+  }
+
+  async resume() {
+    if (this.running) return;
+    // iOS ends camera tracks while the app is in the background.
+    if (this.stream?.getTracks().some((t) => t.readyState === "ended")) this.stream = null;
+    this.send({ type: "reset" });
+    this.overlay.clear();
+    await this.start();
+  }
+
+  hit(x: number, y: number): LiveTrack | null {
+    return this.overlay.hit({ x, y });
+  }
+
+  markSaved(id: number) {
+    this.overlay.markSaved(id);
+    if (!this.running) this.overlay.draw();
+  }
+
+  private loop = () => {
+    if (!this.running) return;
+    this.overlay.draw();
+    void this.pump();
+    requestAnimationFrame(this.loop);
+  };
+
+  private async pump() {
+    const now = performance.now();
+    if (this.busy || now - this.lastSent < FRAME_GAP || this.video.readyState < 2) return;
+    this.busy = true;
+    this.lastSent = now;
+    try {
+      const bitmap = await createImageBitmap(this.video);
+      this.send({ type: "frame", bitmap, time: now }, [bitmap]);
+    } catch {
+      this.busy = false; // the video was not ready; try again next tick
+    }
+  }
+
+  private receive(m: FromWorker) {
+    if (m.type === "ready") { this.busy = false; this.events.onReady(); }
+    else if (m.type === "service") this.events.onService(m.online);
+    else {
+      this.busy = false;
+      if (!this.running) return;
+      this.overlay.update(m.tracks, m.width, m.height);
+      const before = this.seen.size;
+      for (const t of m.tracks) if (t.result) this.seen.add(t.result.card.id);
+      if (this.seen.size !== before) this.events.onCount(this.seen.size);
+    }
+  }
+
+  private send(m: ToWorker, transfer: Transferable[] = []) {
+    this.worker.postMessage(m, transfer);
+  }
+}

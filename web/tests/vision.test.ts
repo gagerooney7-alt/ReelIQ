@@ -1,0 +1,124 @@
+import { createRequire } from "node:module";
+import { beforeAll, describe, expect, it } from "vitest";
+import { detectCards } from "../src/vision/detect";
+import { centroid, dist, iou, orderCorners, type Point, type Quad } from "../src/vision/geometry";
+import { Tracker } from "../src/vision/track";
+
+let cv: any;
+beforeAll(async () => {
+  cv = await createRequire(import.meta.url)("@techstark/opencv-js");
+  if (!cv.Mat) await new Promise<void>((r) => (cv.onRuntimeInitialized = r));
+}, 30000);
+
+function box(cx: number, cy: number, w: number, h: number, deg: number): Quad {
+  const t = (deg * Math.PI) / 180;
+  return orderCorners([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => ({
+    x: cx + (u * w * Math.cos(t) - v * h * Math.sin(t)) / 2,
+    y: cy + (u * w * Math.sin(t) + v * h * Math.cos(t)) / 2,
+  })));
+}
+
+/** Draw card-like objects (border, art window, text box) on a noisy table. */
+function scene(cards: { x: number; y: number; h: number; deg: number; color: number[] }[], W = 480, H = 360) {
+  const m = new cv.Mat(H, W, cv.CV_8UC4, new cv.Scalar(96, 74, 58, 255));
+  const fill = (q: Quad, c: number[]) => {
+    const p = cv.matFromArray(4, 1, cv.CV_32SC2, q.flatMap((v: Point) => [Math.round(v.x), Math.round(v.y)]));
+    cv.fillConvexPoly(m, p, new cv.Scalar(...c, 255), cv.LINE_AA);
+    p.delete();
+  };
+  for (const c of cards) {
+    const w = (c.h * 63) / 88, t = (c.deg * Math.PI) / 180;
+    const at = (dy: number) => [c.x - dy * c.h * Math.sin(t), c.y + dy * c.h * Math.cos(t)] as const;
+    fill(box(c.x, c.y, w, c.h, c.deg), c.color);
+    fill(box(...at(-0.18), w * 0.84, c.h * 0.4, c.deg), [60, 120, 190]);
+    fill(box(...at(0.25), w * 0.84, c.h * 0.36, c.deg), [235, 232, 220]);
+  }
+  let seed = 7;
+  for (let i = 0; i < m.data.length; i++) {
+    if (i % 4 === 3) continue;
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    m.data[i] = Math.max(0, Math.min(255, m.data[i] + (seed >> 16) % 13 - 6));
+  }
+  const out = { data: new Uint8ClampedArray(m.data), width: W, height: H } as ImageData;
+  m.delete();
+  return out;
+}
+
+const YELLOW = [240, 205, 60], BLACK = [22, 22, 24], WHITE = [240, 240, 240];
+
+describe("detectCards", () => {
+  it("finds each of several rotated cards once", () => {
+    const cards = [
+      { x: 80, y: 95, h: 130, deg: 8, color: YELLOW }, { x: 230, y: 90, h: 130, deg: -12, color: BLACK },
+      { x: 390, y: 100, h: 130, deg: 25, color: WHITE }, { x: 90, y: 260, h: 130, deg: 90, color: YELLOW },
+      { x: 250, y: 265, h: 130, deg: 0, color: WHITE }, { x: 400, y: 265, h: 130, deg: -30, color: BLACK },
+    ];
+    const found = detectCards(cv, scene(cards));
+    expect(found).toHaveLength(6);
+    for (const c of cards) {
+      const truth = box(c.x, c.y, (c.h * 63) / 88, c.h, c.deg);
+      expect(Math.max(...found.map((f) => iou(f.quad, truth)))).toBeGreaterThan(0.88);
+    }
+  });
+
+  it("splits a binder page into nine cards", () => {
+    const cards = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => (
+      { x: 150 + c * 84, y: 64 + r * 115, h: 104, deg: 0, color: [YELLOW, BLACK, WHITE][(r + c) % 3] })));
+    expect(detectCards(cv, scene(cards))).toHaveLength(9);
+  });
+
+  it("finds nothing on an empty table", () => {
+    expect(detectCards(cv, scene([]))).toHaveLength(0);
+  });
+
+  it("is fast enough for live video", () => {
+    const f = scene([{ x: 120, y: 180, h: 200, deg: 5, color: YELLOW }, { x: 340, y: 180, h: 200, deg: -5, color: BLACK }]);
+    detectCards(cv, f);
+    const t = performance.now();
+    for (let i = 0; i < 20; i++) detectCards(cv, f);
+    expect((performance.now() - t) / 20).toBeLessThan(40);
+  });
+});
+
+describe("Tracker", () => {
+  const det = (q: Quad) => ({ quad: q, score: 1 });
+  const at = (x: number, y: number) => box(x, y, 63, 88, 5);
+
+  it("keeps ids attached while the camera pans, with dropped detections", () => {
+    const t = new Tracker();
+    let ids = new Map<number, number>();
+    for (let f = 0; f < 60; f++) {
+      const dx = f * 4;
+      const cards = [0, 1, 2].map((i) => at(60 + i * 90 + dx, 100));
+      const seen = cards.filter((_, i) => !(i === 1 && f % 5 === 4)).map(det);
+      const out = t.update(seen, 1000 + f * 66);
+      if (f < 5) continue;
+      expect(out).toHaveLength(3);
+      cards.forEach((c, i) => {
+        const near = out.reduce((a, b) => dist(centroid(a.quad), centroid(c)) < dist(centroid(b.quad), centroid(c)) ? a : b);
+        expect(dist(centroid(near.quad), centroid(c))).toBeLessThan(12);
+        if (ids.has(i)) expect(near.id).toBe(ids.get(i)); else ids.set(i, near.id);
+      });
+    }
+  });
+
+  it("does not shimmer on a still card", () => {
+    const t = new Tracker();
+    const xs: number[] = [];
+    for (let f = 0; f < 60; f++) {
+      const n = Math.sin(f * 12.9898) * 1.2;
+      const out = t.update([det(at(100 + n, 100 - n))], 1000 + f * 66);
+      if (f > 20) xs.push(centroid(out[0].quad).x);
+    }
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(1.6);
+  });
+
+  it("ignores one-frame blips and drops cards that leave", () => {
+    const t = new Tracker();
+    expect(t.update([det(at(50, 50))], 1000)).toHaveLength(0);
+    expect(t.update([], 1300)).toHaveLength(0);
+    for (let f = 0; f < 5; f++) t.update([det(at(200, 200))], 2000 + f * 66);
+    expect(t.update([], 2500)).toHaveLength(1);
+    expect(t.update([], 3200)).toHaveLength(0);
+  });
+});
