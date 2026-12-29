@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS card_embeddings (
     id        BIGSERIAL PRIMARY KEY,
     card_id   BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
     model     TEXT NOT NULL,
-    embedding VECTOR(1024) NOT NULL,
+    raw       VECTOR(1024) NOT NULL,      -- stock model output, kept so the projection can be relearned
+    embedding VECTOR(512) NOT NULL,       -- camera-robust projection used for search
     UNIQUE (card_id, model)
 );
 CREATE INDEX IF NOT EXISTS card_embeddings_hnsw

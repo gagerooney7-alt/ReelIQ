@@ -16,15 +16,18 @@ import numpy as np
 import psycopg
 
 from .config import settings
-from .embed import MODEL, embed
+from .embed import MODEL, embed_raw, project, to_sql
 
 CONCURRENCY = 8
 BATCH = 200
 
 
-def _embed_bytes(data: bytes) -> str | None:
+def _embed_bytes(data: bytes) -> tuple[str, str] | None:
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    return None if image is None else "[" + ",".join(f"{x:.6f}" for x in embed(image)) + "]"
+    if image is None:
+        return None
+    raw = embed_raw(image)
+    return to_sql(raw), to_sql(project(raw))
 
 
 async def build(source: str | None, sets: list[str] | None, limit: int | None) -> None:
@@ -70,12 +73,12 @@ async def build(source: str | None, sets: list[str] | None, limit: int | None) -
                         return await one(*row)
 
                 results = await asyncio.gather(*(limited(r) for r in rows[start:start + BATCH]))
-                good = [(cid, MODEL, v) for cid, v in results if v]
+                good = [(cid, MODEL, *v) for cid, v in results if v]
                 failed += len(results) - len(good)
                 done += len(good)
                 with conn.cursor() as cur:
                     cur.executemany(
-                        "INSERT INTO card_embeddings (card_id, model, embedding) VALUES (%s,%s,%s::vector)"
+                        "INSERT INTO card_embeddings (card_id, model, raw, embedding) VALUES (%s,%s,%s::vector,%s::vector)"
                         " ON CONFLICT DO NOTHING", good)
                 conn.commit()
                 print(f"{done}/{len(rows)} indexed, {failed} failed", flush=True)

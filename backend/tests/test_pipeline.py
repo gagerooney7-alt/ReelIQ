@@ -11,7 +11,7 @@ from reeliq.db import migrate, upsert_cards
 from reeliq.market.ebay import outcome, title_matches, track
 from reeliq.market.service import load_observations, quote
 from reeliq.market.train import train
-from reeliq.recognize import CardText, features, probabilities
+from reeliq.recognize import FEATURES, CardText, features, probabilities, read_text, with_lead
 
 NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
@@ -114,10 +114,31 @@ def test_history_as_of_a_date_does_not_leak_later_sales(conn):
 def test_unread_number_is_neutral_but_a_different_number_is_evidence_against():
     c = {"name": "Pikachu", "number": "58", "total": "102", "set": "BS", "visual": 0.85}
     unread, right, other = (features(c, CardText(names=["Pikachu"], numbers=n)) for n in ([], [("58", "102")], [("12", "99")]))
-    assert unread[4:] == [0, 0, 0] and right[4:] == [1, 0, 0] and other[4:] == [0, 0, 1]
+    assert unread[5:] == [0, 0, 0, 0] and right[5:] == [1, 0, 0, 1] and other[5:] == [0, 0, 1, 0]
 
 
 def test_none_of_these_absorbs_weak_candidates():
-    w = np.array([1.0, 0, 0, 0, 0, 0, 0])
-    p = probabilities(np.array([[1.0, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0, 0]]), w, 5.0)
-    assert p.max() < 0.05
+    x = np.zeros((2, len(FEATURES)))
+    x[:, 0] = [1.0, 0.5]
+    w = np.eye(len(FEATURES))[0]
+    assert probabilities(x, w, 5.0).max() < 0.05
+
+
+def test_lead_goes_only_to_the_best_artwork_match():
+    x = np.zeros((3, len(FEATURES)))
+    x[:, 0] = [2.0, 3.5, 0.0]
+    x[2, 2] = 1.0  # no artwork indexed
+    assert with_lead(x)[:, 1].tolist() == [0.0, 1.5, 0.0]
+
+
+@pytest.mark.parametrize("lines", [
+    [("Karplusan Forest", 0.06), ("R 0314", 0.92), ("BLC EN", 0.95)],
+    [("BLCEN", 0.04), ("R0314", 0.07), ("Karplusan Forest", 0.94)],  # run together, and upside down
+])
+def test_magic_set_code_and_number(monkeypatch, lines):
+    box = lambda y: [[0, y * 670 - 9], [90, y * 670 - 9], [90, y * 670 + 9], [0, y * 670 + 9]]  # noqa: E731
+    monkeypatch.setattr("reeliq.recognize._ocr", lambda: lambda _: ([(box(y), t, 0.99) for t, y in lines], None))
+    text = read_text(np.zeros((670, 480, 3), np.uint8), upright=False)
+    card = {"name": "Karplusan Forest", "number": "314", "total": None, "set": "BLC", "visual": None}
+    assert dict(zip(FEATURES, features(card, text)))["name_and_number"] == 1.0
+    assert dict(zip(FEATURES, features({**card, "set": "DMU"}, text)))["name_and_number"] == 0.0

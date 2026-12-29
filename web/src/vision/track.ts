@@ -12,6 +12,7 @@ export type Track = {
 };
 
 const CONFIRM_HITS = 3;
+const CAMERA_GAIN = 0.75;
 const TENTATIVE_TTL = 200;
 const CONFIRMED_TTL = 700;
 
@@ -28,20 +29,24 @@ export class Tracker {
 
     const freeT = new Set(this.tracks.keys());
     const freeD = new Set(detections.keys());
-    const moves: Point[] = [];
-    this.match(predicted, detections, freeT, freeD, (ti, di) => {
-      const a = centroid(this.tracks[ti].quad), b = centroid(detections[di].quad);
-      moves.push({ x: b.x - a.x, y: b.y - a.y });
-      this.apply(this.tracks[ti], detections[di].quad, now, dt);
-    });
+    const pairs: [number, number][] = [];
+    this.match(predicted, detections, freeT, freeD, (ti, di) => pairs.push([ti, di]));
 
-    // Most motion is the camera's. Carry unmatched tracks along with the matched ones.
-    const camera = { x: median(moves.map((m) => m.x)), y: median(moves.map((m) => m.y)) };
-    for (const ti of freeT) {
-      if (moves.length) predicted[ti] = shift(this.tracks[ti].quad, camera.x, camera.y);
+    // Error shared by every card is the camera speeding up or turning, not noise. The
+    // median over cards is steady enough to trust at once, so boxes keep up with the hand.
+    if (pairs.length >= 2) {
+      const errors = pairs.map(([ti, di]) => {
+        const a = centroid(predicted[ti]), b = centroid(detections[di].quad);
+        return { x: b.x - a.x, y: b.y - a.y };
+      });
+      const x = CAMERA_GAIN * median(errors.map((e) => e.x)), y = CAMERA_GAIN * median(errors.map((e) => e.y));
+      this.tracks.forEach((t, i) => {
+        predicted[i] = shift(predicted[i], x, y);
+        if (dt > 0) t.velocity = { x: t.velocity.x + (CAMERA_GAIN * x) / dt, y: t.velocity.y + (CAMERA_GAIN * y) / dt };
+      });
     }
-    this.match(predicted, detections, freeT, freeD, (ti, di) =>
-      this.apply(this.tracks[ti], detections[di].quad, now, dt));
+    this.match(predicted, detections, freeT, freeD, (ti, di) => pairs.push([ti, di]));
+    for (const [ti, di] of pairs) this.apply(this.tracks[ti], predicted[ti], detections[di].quad, now, dt);
 
     for (const ti of freeT) {
       this.tracks[ti].quad = predicted[ti];
@@ -102,8 +107,7 @@ export class Tracker {
    * Alpha-beta filter. Smoothing is applied around the *predicted* position, so a
    * steady pan has no lag, while small errors on a still card are averaged away.
    */
-  private apply(t: Track, measured: Quad, now: number, dt: number) {
-    const expected = shift(t.quad, t.velocity.x * dt, t.velocity.y * dt);
+  private apply(t: Track, expected: Quad, measured: Quad, now: number, dt: number) {
     const q = alignCorners(measured, expected);
     const from = centroid(expected), to = centroid(q);
     const error = dist(from, to) / Math.sqrt(area(q));
@@ -128,6 +132,6 @@ const shift = (q: Quad, x: number, y: number) => q.map((p) => ({ x: p.x + x, y: 
 
 function median(v: number[]): number {
   if (!v.length) return 0;
-  const s = [...v].sort((a, b) => a - b);
-  return s[s.length >> 1];
+  const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }

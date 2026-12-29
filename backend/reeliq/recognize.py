@@ -1,7 +1,9 @@
 """Identify a rectified card crop by fusing OCR text with visual similarity.
 
-Either signal alone is weak: OCR misreads foil, and reprints share artwork. A
-conditional logit weighs the evidence for every candidate against each other and
+Stage 1 compares artwork only (about 10 ms) and settles most cards. Stage 2 also
+reads the text (a few hundred ms) for reprints that share artwork and unclear views.
+
+At each stage a conditional logit weighs the candidates against each other and
 against "none of these", so the result is a probability. Weights are fitted by
 `python -m reeliq.evaluate --fit`. Below ACCEPT the scanner keeps looking.
 """
@@ -19,16 +21,18 @@ import cv2
 import numpy as np
 import psycopg
 
-from .embed import MODEL, embed
+from .embed import MODEL, embed, to_sql
 
 ACCEPT = 0.9
 CANDIDATES = 40
-FEATURES = ("visual", "no_visual", "name", "name_exact", "number_exact", "number_loose", "number_conflict")
+FEATURES = ("visual", "lead", "no_visual", "name", "name_exact", "number_exact", "number_loose", "number_conflict",
+            "name_and_number")
 WEIGHTS_FILE = Path(__file__).with_name("weights.json")
 
 _local = threading.local()
 _CODE = re.compile(r"\b([A-Z0-9]{2,5}-[A-Z]{0,2}\d{2,3})\b")  # CT13-EN003, OP01-025
-_SHORT = re.compile(r"\b(\d{1,4})\b")
+_SHORT = re.compile(r"(?<![\d/])(\d{1,4})(?![\d/])")  # also "R0314": rarity and number read as one word
+_SET = re.compile(r"\b([A-Z0-9]{3,4})(?:\W*EN)?\b")     # also "BLCEN": set and language read as one word
 _FRACTION = re.compile(r"([A-Z]{0,4}\d{1,3}[a-z]?)\s*[/|]\s*([A-Z]{0,4}\d{2,3})")
 
 
@@ -53,7 +57,7 @@ def _ocr():
     if not hasattr(_local, "ocr"):
         from rapidocr_onnxruntime import RapidOCR
 
-        _local.ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+        _local.ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1, det_limit_side_len=480)
     return _local.ocr
 
 
@@ -61,7 +65,8 @@ def strip_zeros(n: str) -> str:
     return re.sub(r"^([A-Za-z]*)0+(?=\d)", r"\1", n)
 
 
-def read_text(bgr: np.ndarray) -> CardText:
+def read_text(bgr: np.ndarray, upright: bool = True) -> CardText:
+    """Set codes and bare numbers count only at the bottom edge, or at both if the crop may be upside down."""
     result, _ = _ocr()(bgr)
     h = bgr.shape[0]
     out = CardText()
@@ -74,11 +79,11 @@ def read_text(bgr: np.ndarray) -> CardText:
         for a, b in _FRACTION.findall(text):
             out.numbers.append((strip_zeros(a), strip_zeros(b)))
         out.codes.update(_CODE.findall(text))
-        if y > 0.85:
-            out.tokens.update(re.findall(r"[A-Z0-9]{3,4}", text))
+        if y > 0.85 or (not upright and y < 0.15):
+            out.tokens.update(_SET.findall(text))
             out.loose.update(strip_zeros(n) for n in _SHORT.findall(text))
     for text, _, height in sorted(out.lines, key=lambda l: -l[2])[:6]:
-        name = re.sub(r"\b(HP\s*\d+|\d+\s*HP|BASIC|STAGE\s*\d)\b", "", text, flags=re.I).strip(" .:-")
+        name = re.sub(r"\b(HP\s*\d+|\d+\s*HP|BASIC|STAGE\s*\d)\b|[LlwW][Vv]?\.\s*\d+$", "", text, flags=re.I).strip(" .:-")
         if len(re.sub(r"[^A-Za-z]", "", name)) >= 3:
             out.names.append(name)
     return out
@@ -95,38 +100,44 @@ def name_similarity(read: list[str], name: str) -> float:
     return max((SequenceMatcher(None, _plain(r), target).ratio() for r in read), default=0.0)
 
 
-def _candidates(conn: psycopg.Connection, text: CardText, vectors: list[np.ndarray]) -> dict[int, dict]:
-    found: dict[int, dict] = {}
-    cols = "c.id, c.name, c.number, c.printed_total, c.set_code"
+_COLS = "c.id, c.name, c.number, c.printed_total, c.set_code"
 
-    def add(rows):
-        for cid, name, number, total, set_code, visual in rows:
-            c = found.setdefault(cid, {"name": name, "number": number, "total": total, "set": set_code, "visual": None})
-            if visual is not None:
-                c["visual"] = max(visual, c["visual"] or 0.0)
 
+def _entry(row) -> dict:
+    return {"name": row[1], "number": row[2], "total": row[3], "set": row[4], "visual": row[5]}
+
+
+def by_artwork(conn: psycopg.Connection, v: np.ndarray) -> dict[int, dict]:
+    literal = to_sql(v)
+    conn.execute("SET LOCAL hnsw.ef_search = 100")
+    rows = conn.execute(
+        f"""SELECT {_COLS}, 1 - (e.embedding <=> %s::vector) FROM card_embeddings e
+            JOIN cards c ON c.id = e.card_id WHERE e.model = %s
+            ORDER BY e.embedding <=> %s::vector LIMIT %s""",
+        (literal, MODEL, literal, CANDIDATES)).fetchall()
+    return {r[0]: _entry(r) for r in rows}
+
+
+def by_text(conn: psycopg.Connection, text: CardText, v: np.ndarray) -> dict[int, dict]:
+    """Cards matching the printed text, with their artwork similarity where indexed."""
+    ids: set[int] = set()
     for number, total in text.numbers:
-        add(conn.execute(
-            f"SELECT {cols}, NULL FROM cards c WHERE number = %s AND printed_total = %s LIMIT %s",
-            (number, total, CANDIDATES)).fetchall())
+        ids.update(r[0] for r in conn.execute(
+            "SELECT id FROM cards WHERE number = %s AND printed_total = %s LIMIT %s", (number, total, CANDIDATES)))
     if text.codes:
-        add(conn.execute(f"SELECT {cols}, NULL FROM cards c WHERE number = ANY(%s) LIMIT %s",
-                         (list(text.codes), CANDIDATES)).fetchall())
+        ids.update(r[0] for r in conn.execute(
+            "SELECT id FROM cards WHERE number = ANY(%s) LIMIT %s", (list(text.codes), CANDIDATES)))
     numbers = [n for n, _ in text.numbers] + list(text.loose)
     for name in text.names[:3]:
-        add(conn.execute(
-            f"""SELECT {cols}, NULL FROM cards c WHERE lower(c.name) %% %s
-                ORDER BY (c.number = ANY(%s)) DESC, similarity(lower(c.name), %s) DESC LIMIT %s""",
-            (name.lower(), numbers, name.lower(), CANDIDATES)).fetchall())
-    conn.execute("SET LOCAL hnsw.ef_search = 100")
-    for v in vectors:
-        literal = "[" + ",".join(f"{x:.6f}" for x in v) + "]"
-        add(conn.execute(
-            f"""SELECT {cols}, 1 - (e.embedding <=> %s::vector) FROM card_embeddings e
-                JOIN cards c ON c.id = e.card_id WHERE e.model = %s
-                ORDER BY e.embedding <=> %s::vector LIMIT %s""",
-            (literal, MODEL, literal, CANDIDATES)).fetchall())
-    return found
+        ids.update(r[0] for r in conn.execute(
+            """SELECT id FROM cards WHERE lower(name) %% %s
+               ORDER BY (number = ANY(%s)) DESC, similarity(lower(name), %s) DESC LIMIT %s""",
+            (name.lower(), numbers, name.lower(), CANDIDATES)))
+    rows = conn.execute(
+        f"""SELECT {_COLS}, 1 - (e.embedding <=> %s::vector) FROM cards c
+            LEFT JOIN card_embeddings e ON e.card_id = c.id AND e.model = %s WHERE c.id = ANY(%s)""",
+        (to_sql(v), MODEL, list(ids))).fetchall()
+    return {r[0]: _entry(r) for r in rows}
 
 
 def features(c: dict, text: CardText) -> list[float]:
@@ -138,40 +149,74 @@ def features(c: dict, text: CardText) -> list[float]:
     # A complete number that reads differently is evidence against; an unread one is not.
     conflict = not exact and bool(text.codes or text.numbers)
     visual = c["visual"]
-    return [0.0 if visual is None else (visual - 0.7) * 10, float(visual is None), name, float(name > 0.95),
-            float(exact), float(alone and not exact), float(conflict)]
+    return [0.0 if visual is None else (visual - 0.3) * 10, 0.0, float(visual is None), name, float(name > 0.95),
+            float(exact), float(alone and not exact), float(conflict),
+            float(exact and name > 0.8)]  # agreeing name and printed identifier: one specific printing
+
+
+def with_lead(x: np.ndarray) -> np.ndarray:
+    """Fill in how far the best artwork match is ahead of the next one."""
+    x = x.copy()
+    x[:, 1] = 0.0
+    seen = np.flatnonzero(x[:, 2] == 0)
+    if len(seen):
+        order = seen[np.argsort(-x[seen, 0])]
+        runner_up = x[order[1], 0] if len(order) > 1 else 0.0
+        x[order[0], 1] = min(x[order[0], 0] - runner_up, 2.5)
+    return x
 
 
 def probabilities(x: np.ndarray, weights: np.ndarray, none: float) -> np.ndarray:
     """Probability of each candidate; the remainder belongs to "none of these"."""
-    u = np.append(x @ weights, none)
+    u = np.append(with_lead(x) @ weights, none)
     u = np.exp(u - u.max())
     return (u / u.sum())[:-1]
 
 
-def gather(conn: psycopg.Connection, bgr: np.ndarray) -> tuple[list[int], list[str], np.ndarray]:
-    """Candidate ids, names and their feature matrix. The crop may be upside down."""
-    text = read_text(bgr)
-    flipped = cv2.rotate(bgr, cv2.ROTATE_180)
-    if len(text.names) < 2 and not text.numbers:
-        other = read_text(flipped)
+def look(conn: psycopg.Connection, bgr: np.ndarray) -> tuple[dict[int, dict], np.ndarray, np.ndarray]:
+    """Artwork candidates, plus the crop and its embedding turned the right way up."""
+    turned = cv2.rotate(bgr, cv2.ROTATE_180)
+    options = [(by_artwork(conn, v), img, v) for img, v in ((bgr, embed(bgr)), (turned, embed(turned)))]
+    return max(options, key=lambda o: max((c["visual"] for c in o[0].values()), default=0.0))
+
+
+def read(conn: psycopg.Connection, found: dict[int, dict], img: np.ndarray, v: np.ndarray) -> tuple[dict[int, dict], CardText]:
+    """Add text evidence. If the best orientation reads as nothing, try the other one."""
+    upright = max((c["visual"] for c in found.values()), default=0.0) >= 0.5
+    text = read_text(img, upright)
+    if len(text.names) < 2 and not text.numbers and not text.codes:
+        other = read_text(cv2.rotate(img, cv2.ROTATE_180), upright)
         if len(other.lines) > len(text.lines):
             text = other
-    found = _candidates(conn, text, [embed(bgr), embed(flipped)])
-    x = np.array([features(c, text) for c in found.values()]).reshape(-1, len(FEATURES))
-    return list(found), [c["name"] for c in found.values()], x
+    return found | by_text(conn, text, v), text
+
+
+def matrix(found: dict[int, dict], text: CardText) -> np.ndarray:
+    return np.array([features(c, text) for c in found.values()]).reshape(-1, len(FEATURES))
 
 
 @lru_cache(maxsize=1)
-def _weights() -> tuple[np.ndarray, float]:
-    w = json.loads(WEIGHTS_FILE.read_text())
-    return np.array([w["weights"][f] for f in FEATURES]), w["none"]
+def load_weights() -> dict[str, tuple[np.ndarray, float]]:
+    stored = json.loads(WEIGHTS_FILE.read_text())
+    return {k: (np.array([w["weights"][f] for f in FEATURES]), w["none"]) for k, w in stored.items()}
+
+
+def _best(found: dict[int, dict], text: CardText, stage: str) -> Match | None:
+    if not found:
+        return None
+    p = probabilities(matrix(found, text), *load_weights()[stage])
+    i = int(np.argmax(p))
+    if p[i] < ACCEPT:
+        return None
+    card_id = list(found)[i]
+    return Match(card_id, found[card_id]["name"], round(float(p[i]), 3))
 
 
 def recognize(conn: psycopg.Connection, bgr: np.ndarray) -> Match | None:
-    ids, names, x = gather(conn, bgr)
-    if not ids:
-        return None
-    p = probabilities(x, *_weights())
-    best = int(np.argmax(p))
-    return Match(ids[best], names[best], round(float(p[best]), 3)) if p[best] >= ACCEPT else None
+    """`bgr` is a perspective-corrected portrait crop that may be upside down."""
+    found, img, v = look(conn, bgr)
+    match = _best(found, CardText(), "artwork")
+    if match:
+        return match
+    found, text = read(conn, found, img, v)
+    return _best(found, text, "full")

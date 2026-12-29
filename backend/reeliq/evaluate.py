@@ -22,10 +22,14 @@ import psycopg
 from scipy.optimize import minimize
 
 from .config import settings
-from .recognize import ACCEPT, FEATURES, WEIGHTS_FILE, _weights, gather, probabilities
+from .recognize import (
+    ACCEPT, FEATURES, WEIGHTS_FILE, CardText, load_weights, look, matrix, probabilities, read, with_lead,
+)
+
+ARTWORK_ONLY = [FEATURES.index("visual"), FEATURES.index("lead")]
 
 
-def degrade(img: np.ndarray, height: int, rng: np.random.Generator) -> np.ndarray:
+def degrade(img: np.ndarray, height: int, rng: np.random.Generator, flip: bool = True) -> np.ndarray:
     h, w = img.shape[:2]
     corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
     moved = corners + rng.normal(0, 0.012 * w, (4, 2)).astype(np.float32)
@@ -43,7 +47,7 @@ def degrade(img: np.ndarray, height: int, rng: np.random.Generator) -> np.ndarra
     out = np.clip(out, 0, 255).astype(np.uint8)
     out = cv2.imdecode(cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1)
     out = cv2.resize(out, (480, 670), interpolation=cv2.INTER_LINEAR)
-    return cv2.rotate(out, cv2.ROTATE_180) if rng.random() < 0.3 else out
+    return cv2.rotate(out, cv2.ROTATE_180) if flip and rng.random() < 0.3 else out
 
 
 def scan(row, cache: Path | None) -> np.ndarray | None:
@@ -72,26 +76,31 @@ def collect(n: int, heights: list[int], cache: Path | None) -> list[dict]:
         out = []
         for h in heights if img is not None else []:
             with psycopg.connect(settings.database_url) as conn:
-                ids, names, x = gather(conn, degrade(img, h, np.random.default_rng(row[0] + h)))
-            out.append({"card": i, "height": h, "truth": row[0], "ids": np.array(ids), "names": names, "x": x,
-                        "label": f"{row[1]} ({row[2]} {row[3]})"})
+                art, upright, v = look(conn, degrade(img, h, np.random.default_rng(row[0] + h)))
+                full, text = read(conn, art, upright, v)
+            out.append({"card": i, "height": h, "truth": row[0], "label": f"{row[1]} ({row[2]} {row[3]})",
+                        "names": {k: c["name"] for k, c in full.items()},
+                        "artwork": (np.array(list(art)), matrix(art, CardText())),
+                        "full": (np.array(list(full)), matrix(full, text))})
         return out
 
     with ThreadPoolExecutor(4) as pool:
         return [q for qs in pool.map(one, enumerate(rows)) for q in qs]
 
 
-def fit(queries: list[dict]) -> tuple[np.ndarray, float]:
+def fit(queries: list[dict], stage: str) -> tuple[np.ndarray, float]:
     rng = np.random.default_rng(0)
+    use = ARTWORK_ONLY if stage == "artwork" else list(range(len(FEATURES)))
     examples = []  # (features, index of the right row, or None for "none of these")
     for q in queries:
-        x, hit = q["x"], np.flatnonzero(q["ids"] == q["truth"])
-        blind = x.copy()  # catalogs without an image index must work on text alone
-        blind[:, 0], blind[:, 1] = 0.0, 1.0
-        for m in (x, blind) if rng.random() < 0.4 else (x,):
-            examples.append((m, int(hit[0]) if len(hit) else None))
+        ids, x = q[stage]
+        hit = np.flatnonzero(ids == q["truth"])
+        blind = x.copy()  # catalogs without an artwork index must work on text alone
+        blind[:, 0], blind[:, 2] = 0.0, 1.0
+        for m in (x, blind) if stage == "full" and rng.random() < 0.4 else (x,):
+            examples.append((with_lead(m)[:, use], int(hit[0]) if len(hit) else None))
             if len(hit):
-                examples.append((np.delete(m, hit, axis=0), None))
+                examples.append((with_lead(np.delete(m, hit, axis=0))[:, use], None))
 
     def loss(theta):
         total = 0.0
@@ -100,32 +109,42 @@ def fit(queries: list[dict]) -> tuple[np.ndarray, float]:
             total += np.logaddexp.reduce(u) - u[-1 if y is None else y]
         return total + 0.02 * float(theta[:-1] @ theta[:-1])
 
-    r = minimize(loss, np.zeros(len(FEATURES) + 1), method="L-BFGS-B")
-    return r.x[:-1], float(r.x[-1])
+    r = minimize(loss, np.zeros(len(use) + 1), method="L-BFGS-B")
+    weights = np.zeros(len(FEATURES))
+    weights[use] = r.x[:-1]
+    return weights, float(r.x[-1])
 
 
-def report(queries: list[dict], weights: np.ndarray, none: float) -> None:
-    def answer(ids, x):
-        if not len(ids):
-            return None
-        p = probabilities(x, weights, none)
-        return int(np.argmax(p)) if p.max() >= ACCEPT else None
+def report(queries: list[dict], models: dict[str, tuple[np.ndarray, float]]) -> None:
+    def answer(q, without_truth=False):
+        for stage in ("artwork", "full"):
+            ids, x = q[stage]
+            if without_truth:
+                keep = ids != q["truth"]
+                ids, x = ids[keep], x[keep]
+            if len(ids):
+                p = probabilities(x, *models[stage])
+                if p.max() >= ACCEPT:
+                    return int(ids[np.argmax(p)]), stage
+        return None, None
 
     for h in sorted({q["height"] for q in queries}, reverse=True):
         part = [q for q in queries if q["height"] == h]
-        right = wrong = named_missing = 0
+        right = wrong = fast = missing = other_name = 0
         for q in part:
-            a = answer(q["ids"], q["x"])
-            if a is not None:
-                ok = q["ids"][a] == q["truth"]
-                right, wrong = right + ok, wrong + (not ok)
-                if not ok:
-                    print(f"  wrong @{h}: {q['label']} -> {q['names'][a]} #{q['ids'][a]}")
-            keep = q["ids"] != q["truth"]
-            named_missing += answer(q["ids"][keep], q["x"][keep]) is not None
+            got, stage = answer(q)
+            if got is not None:
+                fast += stage == "artwork"
+                right, wrong = right + (got == q["truth"]), wrong + (got != q["truth"])
+                if got != q["truth"]:
+                    print(f"  wrong @{h} ({stage}): {q['label']} -> {q['names'][got]} #{got}")
+            got, _ = answer(q, without_truth=True)
+            if got is not None:
+                missing += 1
+                other_name += q["names"][got] not in q["label"]
         n = len(part)
-        print(f"{h}px: right {right}/{n}, wrong {wrong}/{n}, unsure {n - right - wrong}/{n}; "
-              f"named when missing from catalog {named_missing}/{n}")
+        print(f"{h}px: right {right}/{n}, wrong {wrong}/{n}, unsure {n - right - wrong}/{n}; settled by artwork "
+              f"{fast}/{n}; answered though missing from catalog {missing}/{n} ({other_name} with another name)")
 
 
 if __name__ == "__main__":
@@ -136,12 +155,12 @@ if __name__ == "__main__":
     a.add_argument("--fit", action="store_true")
     args = a.parse_args()
     data = collect(args.n, args.heights, args.cache)
+    models = load_weights() if not args.fit else {}
     if args.fit:
-        weights, none = fit([q for q in data if q["card"] % 2 == 0])
+        for stage in ("artwork", "full"):
+            models[stage] = fit([q for q in data if q["card"] % 2 == 0], stage)
+            print(stage, {k: round(float(v), 2) for k, v in zip(FEATURES, models[stage][0])}, "none", round(models[stage][1], 2))
         WEIGHTS_FILE.write_text(json.dumps(
-            {"weights": dict(zip(FEATURES, map(float, weights))), "none": none}, indent=2) + "\n")
-        print({k: round(float(v), 2) for k, v in zip(FEATURES, weights)}, "none", round(none, 2))
+            {k: {"weights": dict(zip(FEATURES, map(float, w))), "none": n} for k, (w, n) in models.items()}, indent=2) + "\n")
         data = [q for q in data if q["card"] % 2]
-    else:
-        weights, none = _weights()
-    report(data, weights, none)
+    report(data, models)

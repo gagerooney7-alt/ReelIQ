@@ -9,7 +9,7 @@ import { Tracker, type Track } from "./track";
 const DETECT_SIDE = 480;
 const CROP_W = 480, CROP_H = 670;
 const MAX_REQUESTS = 2, CROPS_PER_REQUEST = 4;
-const MIN_SHARPNESS = 25;
+const MIN_SHARPNESS = 20; // at half size: soft but readable cards score 50+, out-of-focus ones about 6
 const STILL = 0.6; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
 
 const post = (m: FromWorker) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(m);
@@ -113,11 +113,12 @@ function rectify(q: Quad): { image: ImageData; look: Look } | null {
   const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap((p) => [p.x - x0, p.y - y0]));
   const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, CROP_W, 0, CROP_W, CROP_H, 0, CROP_H]);
   const m = cv.getPerspectiveTransform(from, to);
-  const out = new cv.Mat(), gray = new cv.Mat(), lap = new cv.Mat(), mean = new cv.Mat(), std = new cv.Mat(), tiny = new cv.Mat();
+  const out = new cv.Mat(), gray = new cv.Mat(), half = new cv.Mat(), lap = new cv.Mat(), mean = new cv.Mat(), std = new cv.Mat(), tiny = new cv.Mat();
   try {
     cv.warpPerspective(src, out, m, new cv.Size(CROP_W, CROP_H), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
     cv.cvtColor(out, gray, cv.COLOR_RGBA2GRAY);
-    cv.Laplacian(gray, lap, cv.CV_64F);
+    cv.resize(gray, half, new cv.Size(CROP_W / 2, CROP_H / 2), 0, 0, cv.INTER_AREA);
+    cv.Laplacian(half, lap, cv.CV_64F);
     cv.meanStdDev(lap, mean, std);
     cv.resize(gray, tiny, new cv.Size(17, 16), 0, 0, cv.INTER_AREA);
     const hash = new Uint8Array(32);
@@ -129,7 +130,7 @@ function rectify(q: Quad): { image: ImageData; look: Look } | null {
       look: { hash, sharpness: std.data64F[0] ** 2 },
     };
   } finally {
-    for (const x of [src, from, to, m, out, gray, lap, mean, std, tiny]) x.delete();
+    for (const x of [src, from, to, m, out, gray, half, lap, mean, std, tiny]) x.delete();
   }
 }
 

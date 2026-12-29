@@ -7,25 +7,33 @@ export const COLORS: Record<Tier, string> = {
 };
 const FONT = "-apple-system, 'SF Pro Display', Inter, system-ui, sans-serif";
 
-type Shown = { quad: Quad; opacity: number; track: LiveTrack; saved: boolean };
+/** `offset` is the leftover error from the last update; it fades out so corrections never look like jumps. */
+type Shown = { quad: Quad; offset: Quad; opacity: number; track: LiveTrack; saved: boolean };
 
-/** Draws boxes and labels every display frame, easing between slower tracker updates. */
+/** Draws boxes and labels every display frame, predicting motion between slower tracker updates. */
 export class Overlay {
   private ctx: CanvasRenderingContext2D;
   private shown = new Map<number, Shown>();
   private live: LiveTrack[] = [];
-  private received = 0;
+  private captured = 0;
+  private lastDraw = 0;
   private video = { width: 1, height: 1 };
 
-  constructor(private canvas: HTMLCanvasElement) {
+  constructor(private canvas: HTMLCanvasElement, private controls: HTMLElement[]) {
     this.ctx = canvas.getContext("2d")!;
   }
 
-  update(tracks: LiveTrack[], width: number, height: number) {
+  /** `captured` is when the camera frame behind these tracks was taken. */
+  update(tracks: LiveTrack[], width: number, height: number, captured: number) {
     if (width !== this.video.width || height !== this.video.height) this.shown.clear();
     this.video = { width, height };
     this.live = tracks;
-    this.received = performance.now();
+    this.captured = captured;
+    const now = performance.now();
+    for (const t of tracks) {
+      const s = this.shown.get(t.id), target = this.predict(t, now);
+      if (s) s.offset = s.quad.map((p, i) => ({ x: p.x - target[i].x, y: p.y - target[i].y })) as Quad;
+    }
   }
 
   clear() {
@@ -62,16 +70,20 @@ export class Overlay {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const lead = Math.min(performance.now() - this.received, 120);
+    const now = performance.now();
+    const fade = 0.6 ** ((now - this.lastDraw) / 16.7);
+    this.lastDraw = now;
     const ids = new Set(this.live.map((t) => t.id));
     for (const t of this.live) {
-      const target = t.quad.map((p) => ({ x: p.x + t.velocity.x * lead, y: p.y + t.velocity.y * lead })) as Quad;
+      const target = this.predict(t, now);
       const s = this.shown.get(t.id);
-      if (!s) { this.shown.set(t.id, { quad: target, opacity: 0, track: t, saved: false }); continue; }
+      if (!s) {
+        this.shown.set(t.id, { quad: target, offset: target.map(() => ({ x: 0, y: 0 })) as Quad, opacity: 0, track: t, saved: false });
+        continue;
+      }
       s.track = t;
-      s.quad = s.quad.map((p, i) => ({
-        x: p.x + 0.4 * (target[i].x - p.x), y: p.y + 0.4 * (target[i].y - p.y),
-      })) as Quad;
+      s.offset = s.offset.map((o) => ({ x: o.x * fade, y: o.y * fade })) as Quad;
+      s.quad = target.map((p, i) => ({ x: p.x + s.offset[i].x, y: p.y + s.offset[i].y })) as Quad;
     }
     for (const [id, s] of this.shown) {
       s.opacity += ((ids.has(id) ? 1 : 0) - s.opacity) * 0.25;
@@ -81,6 +93,11 @@ export class Overlay {
     for (const s of all) this.box(s);
     for (const s of all) if (s.track.result) this.label(s, w, h);
     ctx.globalAlpha = 1;
+  }
+
+  private predict(t: LiveTrack, now: number): Quad {
+    const lead = Math.min(now - this.captured, 150);
+    return t.quad.map((p) => ({ x: p.x + t.velocity.x * lead, y: p.y + t.velocity.y * lead })) as Quad;
   }
 
   private toView(q: Quad): Quad {
@@ -125,7 +142,12 @@ export class Overlay {
     const pad = 9 * k, bw = Math.max(wPrice, wChance + wRest) + pad * 2, bh = 50 * k;
     const cx = (q[0].x + q[2].x) / 2, bottom = Math.max(...q.map((p) => p.y));
     const x = clamp(cx - bw / 2, 6, w - bw - 6);
-    const y = clamp(bottom - bh - 8 * k, 6, h - bh - 6);
+    let y = clamp(bottom - bh - 8 * k, 6, h - bh - 6);
+    for (const c of this.controls) { // never let a button hide a price
+      const r = c.getBoundingClientRect();
+      if (x > r.right + 6 || x + bw < r.left - 6 || y > r.bottom + 6 || y + bh < r.top - 6) continue;
+      y = r.top > h / 2 ? r.top - bh - 8 : r.bottom + 8;
+    }
 
     ctx.globalAlpha = s.opacity;
     ctx.fillStyle = "rgba(10, 11, 14, 0.86)";

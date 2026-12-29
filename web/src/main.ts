@@ -7,7 +7,7 @@ const live = $("live"), toggle = $<HTMLButtonElement>("toggle"), notice = $("not
 const collection = new Collection($("saved"));
 let paused = false, started = false, ready = false, online = true;
 
-const scanner = new Scanner($<HTMLVideoElement>("camera"), $<HTMLCanvasElement>("overlay"), {
+const scanner = new Scanner($<HTMLVideoElement>("camera"), $<HTMLCanvasElement>("overlay"), [live, $("counter"), toggle, $("open")], {
   onCount: (n) => { $("count").textContent = String(n); },
   onService: (v) => { online = v; refresh(); },
   onReady: () => { ready = true; refresh(); },

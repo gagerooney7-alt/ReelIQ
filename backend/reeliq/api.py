@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,17 +17,29 @@ from psycopg_pool import ConnectionPool
 from .config import settings
 from .db import migrate
 from .market.service import Quote, quote
-from .recognize import recognize
+from .embed import embed
+from .recognize import read_text, recognize
 
 MAX_CROPS = 12
 MAX_CROP_BYTES = 400_000
 WORKERS = max(2, os.cpu_count() or 2)
 
 
+def _warm_up(everyone: threading.Barrier) -> None:
+    blank = np.full((670, 480, 3), 255, np.uint8)
+    cv2.putText(blank, "WARM UP", (60, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 4)
+    embed(blank)
+    read_text(blank)
+    everyone.wait(timeout=60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pool = ConnectionPool(settings.database_url, min_size=1, max_size=WORKERS + 2, open=True)
     app.state.workers = ThreadPoolExecutor(WORKERS)
+    # Load the models in every worker now, so the first scan is not the slow one.
+    everyone = threading.Barrier(WORKERS)
+    list(app.state.workers.map(_warm_up, [everyone] * WORKERS))
     with app.state.pool.connection() as conn:
         migrate(conn)
     yield

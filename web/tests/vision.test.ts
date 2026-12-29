@@ -122,6 +122,30 @@ describe("Tracker", () => {
     }
   });
 
+  it("keeps up when a handheld camera changes direction", () => {
+    const t = new Tracker();
+    for (let f = 0; f < 120; f++) {
+      const dx = 24 * Math.sin((f * 2 * Math.PI) / 60);
+      const cards = [0, 1, 2, 3].map((i) => at(70 + i * 90 + dx, 100));
+      const out = t.update(cards.map(det), 1000 + f * 33);
+      if (f < 10) continue;
+      for (const c of cards) {
+        expect(Math.min(...out.map((o) => dist(centroid(o.quad), centroid(c))))).toBeLessThan(1);
+      }
+    }
+  });
+
+  it("does not shimmer when several cards are still", () => {
+    const t = new Tracker();
+    const xs: number[] = [];
+    for (let f = 0; f < 90; f++) {
+      const n = (i: number) => Math.sin(f * 12.9898 + i * 78.233) * 1.2;
+      const out = t.update([0, 1, 2, 3].map((i) => det(at(70 + i * 90 + n(i), 100 - n(i + 9)))), 1000 + f * 33);
+      if (f > 20) xs.push(centroid(out[0].quad).x);
+    }
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(1.6);
+  });
+
   it("ignores one-frame blips and drops cards that leave", () => {
     const t = new Tracker();
     expect(t.update([det(at(50, 50))], 1000)).toHaveLength(0);

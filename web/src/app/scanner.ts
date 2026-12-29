@@ -1,7 +1,7 @@
 import type { FromWorker, LiveTrack, ToWorker } from "../types";
 import { Overlay } from "./overlay";
 
-const FRAME_GAP = 60; // ms between analysed frames; the overlay still draws at display rate
+const FRAME_GAP = 32; // fastest analysis rate, in ms per frame; the overlay draws at display rate
 
 export type ScannerEvents = {
   onCount(total: number): void;
@@ -17,10 +17,11 @@ export class Scanner {
   private busy = true; // until the worker has loaded
   private running = false;
   private lastSent = 0;
+  private gap = FRAME_GAP;
   private seen = new Set<number>();
 
-  constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, private events: ScannerEvents) {
-    this.overlay = new Overlay(canvas);
+  constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, controls: HTMLElement[], private events: ScannerEvents) {
+    this.overlay = new Overlay(canvas, controls);
     this.worker.onmessage = ({ data }: MessageEvent<FromWorker>) => this.receive(data);
   }
 
@@ -28,7 +29,11 @@ export class Scanner {
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("", "InsecureContext");
     this.stream ??= await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      video: {
+        facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 },
+        // Use the camera's own picture. Otherwise some browsers crop portrait video to a square.
+        resizeMode: { ideal: "none" },
+      } as MediaTrackConstraints,
     });
     this.video.srcObject = this.stream;
     await this.video.play();
@@ -68,7 +73,7 @@ export class Scanner {
 
   private async pump() {
     const now = performance.now();
-    if (this.busy || now - this.lastSent < FRAME_GAP || this.video.readyState < 2) return;
+    if (this.busy || now - this.lastSent < this.gap || this.video.readyState < 2) return;
     this.busy = true;
     this.lastSent = now;
     try {
@@ -84,8 +89,10 @@ export class Scanner {
     else if (m.type === "service") this.events.onService(m.online);
     else {
       this.busy = false;
+      // Keep analysis under about half the time, so slower phones stay cool and responsive.
+      this.gap = 0.9 * this.gap + 0.1 * Math.max(FRAME_GAP, m.ms * 2);
       if (!this.running) return;
-      this.overlay.update(m.tracks, m.width, m.height);
+      this.overlay.update(m.tracks, m.width, m.height, m.time);
       const before = this.seen.size;
       for (const t of m.tracks) if (t.result) this.seen.add(t.result.card.id);
       if (this.seen.size !== before) this.events.onCount(this.seen.size);
