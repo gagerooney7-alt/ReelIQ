@@ -1,15 +1,17 @@
 /// <reference lib="webworker" />
 import cvModule from "@techstark/opencv-js";
-import type { CardResult, FromWorker, ToWorker } from "../types";
+import type { CardResult, FromWorker, Kind, ToWorker } from "../types";
 import { detectCards } from "./detect";
-import type { Quad } from "./geometry";
+import { project, type Quad } from "./geometry";
 import { RecognitionQueue, type Look } from "./queue";
 import { Tracker, type Track } from "./track";
 
 const DETECT_SIDE = 480;
 const CROP_W = 480, CROP_H = 670;
+const MARGIN_X = 53, MARGIN_Y = 308; // room for a grading label above or below; keep in step with graded.py
+const CASE_H = 810; // height of a crop that shows a whole grading case
 const MAX_REQUESTS = 2, CROPS_PER_REQUEST = 4;
-const EDGE = 3; // px at detection size
+const EDGE = 6; // px at detection size
 const MIN_SHARPNESS = 20; // at half size: soft but readable cards score 50+, out-of-focus ones about 6
 const STILL = 0.6; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
 
@@ -58,12 +60,18 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
   if (isRepeat() && tracks.length) tracks = tracker.hold(time);
   else tracks = tracker.update(detectCards(cv, smallCtx.getImageData(0, 0, w, h)), time);
 
+  const at = performance.now();
+  for (const t of tracks) {
+    if (t.kind === "cut") continue;
+    queue.checkCase(t.id, t.kind !== "card", at);
+    if (t.kind === "card" && labelInView(t.quad)) queue.labelInView(t.id, at);
+  }
   sendForRecognition(bitmap, 1 / scale);
   bitmap.close();
   post({
     type: "tracks", width, height, time, ms: performance.now() - started,
     tracks: tracks.map((t) => ({
-      id: t.id, quad: t.quad.map((p) => ({ x: p.x / scale, y: p.y / scale })) as Quad,
+      id: t.id, kind: t.kind, quad: t.quad.map((p) => ({ x: p.x / scale, y: p.y / scale })) as Quad,
       velocity: { x: t.velocity.x / scale, y: t.velocity.y / scale }, result: queue.result(t.id),
     })),
   });
@@ -84,69 +92,97 @@ function isRepeat(): boolean {
   return false;
 }
 
+/** Whether a grading label would be in the picture, whichever way up the card is. */
+function labelInView(q: Quad): boolean {
+  return [-0.4, 1.4].every((v) => {
+    const p = project(q, 0.5, v);
+    return p.x > 0 && p.y > 0 && p.x < small.width && p.y < small.height;
+  });
+}
+
 function sendForRecognition(bitmap: ImageBitmap, up: number) {
   if (requests >= MAX_REQUESTS) return;
   const now = performance.now();
   const visible = tracks.filter((t) => t.lastSeen >= tracks.reduce((m, x) => Math.max(m, x.lastSeen), 0));
   // A card cut off by the edge of the frame cannot be read; wait until all of it is in view.
-  const whole = visible.filter((t) => t.quad.every(
+  const whole = visible.filter((t) => t.kind !== "cut" && t.quad.every(
     (p) => p.x > EDGE && p.y > EDGE && p.x < small.width - EDGE && p.y < small.height - EDGE));
   const due = queue.due(whole.map((t) => t.id), now, CROPS_PER_REQUEST);
   if (!due.length) return;
   full.width = bitmap.width;
   full.height = bitmap.height;
   fullCtx.drawImage(bitmap, 0, 0);
-  const batch: { id: number; image: ImageData }[] = [];
+  const batch: Crop[] = [];
   for (const id of due) {
     const track = visible.find((t) => t.id === id)!;
-    const crop = rectify(track.quad.map((p) => ({ x: p.x * up, y: p.y * up })) as Quad);
-    if (crop && crop.look.sharpness >= MIN_SHARPNESS && queue.offer(id, crop.look, now)) {
-      batch.push({ id, image: crop.image });
-    }
+    const crop = rectify(track.quad.map((p) => ({ x: p.x * up, y: p.y * up })) as Quad, track.kind);
+    if (!crop) continue;
+    const look = { ...crop.look, labelInView: labelInView(track.quad) };
+    if (look.sharpness >= MIN_SHARPNESS && queue.offer(id, look, now)) batch.push({ id, image: crop.image, kind: track.kind });
   }
   if (batch.length) void request(batch);
 }
 
-/** Undo perspective so every card arrives flat, upright (or upside down) and the same size. */
-function rectify(q: Quad): { image: ImageData; look: Look } | null {
-  const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
+type Crop = { id: number; image: ImageData; kind: Kind };
+
+/**
+ * Undo perspective so every card arrives flat, upright (or upside down) and the same size.
+ * A card comes with a margin around it, because a grading label sits outside the card.
+ */
+function rectify(q: Quad, kind: Kind): { image: ImageData; look: Omit<Look, "labelInView"> } | null {
+  const mx = kind === "case" ? 0 : MARGIN_X, my = kind === "case" ? 0 : MARGIN_Y;
+  const cardH = kind === "case" ? CASE_H : CROP_H, w = CROP_W + 2 * mx, h = cardH + 2 * my;
+  const corners = [[-mx, -my], [CROP_W + mx, -my], [CROP_W + mx, cardH + my], [-mx, cardH + my]]
+    .map(([x, y]) => project(q, x / CROP_W, y / cardH));
+  const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
   const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
   const x1 = Math.min(full.width, Math.ceil(Math.max(...xs))), y1 = Math.min(full.height, Math.ceil(Math.max(...ys)));
   if (x1 - x0 < 60 || y1 - y0 < 60) return null;
   const src = cv.matFromImageData(fullCtx.getImageData(x0, y0, x1 - x0, y1 - y0));
   const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap((p) => [p.x - x0, p.y - y0]));
-  const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, CROP_W, 0, CROP_W, CROP_H, 0, CROP_H]);
+  const to = cv.matFromArray(4, 1, cv.CV_32FC2,
+    [mx, my, mx + CROP_W, my, mx + CROP_W, my + cardH, mx, my + cardH]);
   const m = cv.getPerspectiveTransform(from, to);
-  const out = new cv.Mat(), gray = new cv.Mat(), half = new cv.Mat(), lap = new cv.Mat(), mean = new cv.Mat(), std = new cv.Mat(), tiny = new cv.Mat();
+  const out = new cv.Mat(), all = new cv.Mat(), half = new cv.Mat(), lap = new cv.Mat(), mean = new cv.Mat(), std = new cv.Mat();
+  const inner = new cv.Rect(mx, my, CROP_W, cardH);
+  let gray: any;
   try {
-    cv.warpPerspective(src, out, m, new cv.Size(CROP_W, CROP_H), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
-    cv.cvtColor(out, gray, cv.COLOR_RGBA2GRAY);
-    cv.resize(gray, half, new cv.Size(CROP_W / 2, CROP_H / 2), 0, 0, cv.INTER_AREA);
+    cv.warpPerspective(src, out, m, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+    cv.cvtColor(out, all, cv.COLOR_RGBA2GRAY);
+    gray = all.roi(inner);
+    cv.resize(gray, half, new cv.Size(CROP_W / 2, cardH / 2), 0, 0, cv.INTER_AREA);
     cv.Laplacian(half, lap, cv.CV_64F);
     cv.meanStdDev(lap, mean, std);
-    cv.resize(gray, tiny, new cv.Size(17, 16), 0, 0, cv.INTER_AREA);
-    const hash = new Uint8Array(32);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      if (tiny.data[y * 17 + x] > tiny.data[y * 17 + x + 1]) hash[(y * 16 + x) >> 3] |= 1 << (x & 7);
-    }
     return {
-      image: new ImageData(new Uint8ClampedArray(out.data), CROP_W, CROP_H),
-      look: { hash, sharpness: std.data64F[0] ** 2 },
+      image: new ImageData(new Uint8ClampedArray(out.data), w, h),
+      look: { hash: fingerprint(gray, 0), surroundings: fingerprint(all, 4), sharpness: std.data64F[0] ** 2 },
     };
   } finally {
-    for (const x of [src, from, to, m, out, gray, half, lap, mean, std, tiny]) x.delete();
+    for (const x of [src, from, to, m, out, all, gray, half, lap, mean, std]) x?.delete();
   }
 }
 
-async function request(batch: { id: number; image: ImageData }[]) {
+/** 256 bits saying where brightness falls from left to right. `least` ignores changes too small to matter. */
+function fingerprint(gray: any, least: number): Uint8Array {
+  const tiny = new cv.Mat(), hash = new Uint8Array(32);
+  cv.resize(gray, tiny, new cv.Size(17, 16), 0, 0, cv.INTER_AREA);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if (tiny.data[y * 17 + x] > tiny.data[y * 17 + x + 1] + least) hash[(y * 16 + x) >> 3] |= 1 << (x & 7);
+  }
+  tiny.delete();
+  return hash;
+}
+
+async function request(batch: Crop[]) {
   requests++;
   try {
     const form = new FormData();
     await Promise.all(batch.map(async ({ image }) => {
-      const c = new OffscreenCanvas(CROP_W, CROP_H);
+      const c = new OffscreenCanvas(image.width, image.height);
       c.getContext("2d")!.putImageData(image, 0, 0);
       return c.convertToBlob({ type: "image/jpeg", quality: 0.85 });
     })).then((blobs) => blobs.forEach((b, i) => form.append("crops", b, `${i}.jpg`)));
+    batch.forEach(({ kind }) => form.append("kinds", kind));
     const res = await fetch("/v1/recognize", { method: "POST", body: form, signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { results } = (await res.json()) as { results: (CardResult | null)[] };

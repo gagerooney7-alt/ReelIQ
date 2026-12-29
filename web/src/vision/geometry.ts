@@ -56,10 +56,31 @@ export function orderCorners(pts: Point[]): Quad {
   return [0, 1, 2, 3].map((i) => p[(start + i) % 4]) as Quad;
 }
 
+/** Where a point given in card units (0-1 across, 0-1 down) lands in the picture, allowing for perspective. */
+export function project(q: Quad, u: number, v: number): Point {
+  const [a, b, c, d] = q;
+  const sx = a.x - b.x + c.x - d.x, sy = a.y - b.y + c.y - d.y;
+  const x1 = b.x - c.x, x2 = d.x - c.x, y1 = b.y - c.y, y2 = d.y - c.y;
+  const det = x1 * y2 - x2 * y1 || 1e-9;
+  const g = (sx * y2 - x2 * sy) / det, h = (x1 * sy - sx * y1) / det;
+  const w = Math.max(g * u + h * v + 1, 0.2);
+  return {
+    x: ((b.x - a.x + g * b.x) * u + (d.x - a.x + h * d.x) * v + a.x) / w,
+    y: ((b.y - a.y + g * b.y) * u + (d.y - a.y + h * d.y) * v + a.y) / w,
+  };
+}
+
+/** The grading case around a card. The label side is taller. Cases differ by a few mm between services. */
+export function caseAround(card: Quad, turned: boolean): Quad {
+  const side = 0.14, label = 0.45, foot = 0.08;
+  const top = turned ? -foot : -label, bottom = turned ? 1 + label : 1 + foot;
+  return [project(card, -side, top), project(card, 1 + side, top), project(card, 1 + side, bottom), project(card, -side, bottom)];
+}
+
 const rotate = (q: Quad, s: number) => [0, 1, 2, 3].map((i) => q[(i + s) % 4]) as Quad;
 
 /** The corner order of `q`, out of the given shifts, that best lines up with `ref`. */
-function nearest(q: Quad, ref: Quad, shifts: number[]): Quad {
+export function nearest(q: Quad, ref: Quad, shifts: number[]): Quad {
   const c = centroid(q), r = centroid(ref);
   let best = q, bestCost = Infinity;
   for (const s of shifts) {

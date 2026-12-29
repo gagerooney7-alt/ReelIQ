@@ -18,6 +18,7 @@ import httpx
 import psycopg
 
 from ..config import settings
+from ..labels import from_title
 
 API = "https://api.ebay.com"
 SINGLES = {"sports": "261328"}
@@ -25,8 +26,11 @@ CCG_SINGLES = "183454"
 WATCH_FOR = timedelta(days=45)
 MAX_CARDS = 1500  # two calls or so per card keeps a run inside the default daily quota
 
+GRADED = "2750"  # eBay's condition id for professionally graded cards
+
+_GRADING = re.compile(r"\b(psa|bgs|bvg|beckett|cgc|csg|sgc|tag|ace|hga|gma|graded|slab(?:bed)?)\b", re.I)
 _REJECT = re.compile(
-    r"\b(psa|bgs|cgc|sgc|tag|graded|slab|lots?|bundle|playset|x\s?[2-9]|[2-9]\s?x|proxy|custom|replica|"
+    r"\b(lots?|bundle|playset|x\s?[2-9]|[2-9]\s?x|proxy|custom|replica|"
     r"digital|online code|code card|sealed|booster|pack|box|japanese|korean|chinese|german|french|italian|spanish)\b",
     re.I)
 
@@ -35,9 +39,16 @@ def _words(s: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", s.lower()))
 
 
-def title_matches(title: str, name: str, number: str | None, total: str | None) -> bool:
-    """Keep only raw single copies of exactly this printing."""
-    if _REJECT.search(title) and not _REJECT.search(name):
+def title_matches(title: str, name: str, number: str | None, total: str | None,
+                  grade: str = "", condition_id: str | None = None) -> bool:
+    """Keep only single copies of exactly this printing, in exactly this grade ('' is ungraded)."""
+    rest = re.sub(re.escape(name), " ", title, flags=re.I)  # "Tag Team" and "Ace" can be part of a card's name
+    if _REJECT.search(rest):
+        return False
+    if grade:
+        if condition_id != GRADED or from_title(rest) != grade:
+            return False
+    elif condition_id == GRADED or _GRADING.search(rest):
         return False
     if not _words(name) <= _words(title):
         return False
@@ -100,30 +111,31 @@ class Ebay:
 def track(conn: psycopg.Connection, ebay, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     cards = conn.execute(
-        """SELECT c.id, c.game, c.name, c.number, c.printed_total, c.set_name FROM cards c
+        """SELECT c.id, c.game, c.name, c.number, c.printed_total, c.set_name, w.grade FROM cards c
            JOIN watched_cards w ON w.card_id = c.id WHERE w.last_scanned > %s
            ORDER BY w.last_scanned DESC LIMIT %s""", (now - WATCH_FOR, MAX_CARDS)).fetchall()
     counts = {"cards": len(cards), "active": 0, "sold": 0, "unsold": 0, "unknown": 0}
-    for cid, game, name, number, total, set_name in cards:
+    for cid, game, name, number, total, set_name, grade in cards:
         printed = f"{number}/{total}" if total else number or ""
         query = f"{name} {printed}" if total or "-" in printed else f"{name} {printed} {set_name or ''}"
         seen = set()
-        for item in ebay.search(query.strip(), SINGLES.get(game, CCG_SINGLES)):
+        for item in ebay.search(f"{query.strip()} {grade}".strip(), SINGLES.get(game, CCG_SINGLES)):
             price = total_price(item)
-            if price is None or not item.get("itemCreationDate") or not title_matches(item["title"], name, number, total):
+            if price is None or not item.get("itemCreationDate") or not title_matches(
+                    item["title"], name, number, total, grade, item.get("conditionId")):
                 continue
             seen.add(item["itemId"])
             conn.execute(
-                """INSERT INTO listings (source, listing_id, card_id, price, condition, listed_at, first_seen_at, last_seen_at)
-                   VALUES ('ebay', %s, %s, %s, %s, %s, %s, %s)
+                """INSERT INTO listings (source, listing_id, card_id, grade, price, condition, listed_at, first_seen_at, last_seen_at)
+                   VALUES ('ebay', %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (source, listing_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at, price = EXCLUDED.price
                    WHERE listings.outcome = 'active'""",
-                (item["itemId"], cid, price, item.get("condition"), item["itemCreationDate"], now, now))
+                (item["itemId"], cid, grade, price, item.get("condition"), item["itemCreationDate"], now, now))
         counts["active"] += len(seen)
         gone = conn.execute(
             """SELECT listing_id, last_seen_at FROM listings
-               WHERE card_id=%s AND source='ebay' AND outcome='active' AND NOT listing_id = ANY(%s)""",
-            (cid, list(seen))).fetchall()
+               WHERE card_id=%s AND grade=%s AND source='ebay' AND outcome='active' AND NOT listing_id = ANY(%s)""",
+            (cid, grade, list(seen))).fetchall()
         for listing_id, last_seen in gone:
             result = outcome(ebay.item(listing_id), now)
             if result == "active":

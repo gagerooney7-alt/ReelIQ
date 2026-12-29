@@ -26,7 +26,7 @@ class Sale:
 @dataclass(frozen=True)
 class PriceEstimate:
     value: float | None
-    basis: str  # sold_comps | market_reference | none
+    basis: str  # sold_comps | market_reference | any_service_reference | none
     comps: int = 0
     low: float | None = None
     high: float | None = None

@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS reference_prices (
     card_id    BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
     source     TEXT NOT NULL,
     variant    TEXT NOT NULL DEFAULT 'normal',
+    grade      TEXT NOT NULL DEFAULT '',   -- '' is ungraded; "PSA 10", or "9" for a price covering every service
     currency   TEXT NOT NULL DEFAULT 'USD',
     market     NUMERIC(12,2),
     low        NUMERIC(12,2),
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS listings (
     price         NUMERIC(12,2) NOT NULL,     -- item price plus shipping
     currency      TEXT NOT NULL DEFAULT 'USD',
     condition     TEXT,
+    grade         TEXT NOT NULL DEFAULT '',   -- '' is ungraded, otherwise "PSA 10", "CGC 10 Pristine", ...
     listed_at     TIMESTAMPTZ NOT NULL,
     first_seen_at TIMESTAMPTZ NOT NULL,
     last_seen_at  TIMESTAMPTZ NOT NULL,
@@ -65,10 +67,40 @@ CREATE TABLE IF NOT EXISTS listings (
 );
 CREATE INDEX IF NOT EXISTS listings_card ON listings (card_id, outcome, ended_at);
 
--- Cards people have scanned recently; the listing tracker follows these.
+-- Cards people have scanned recently; the listing tracker follows these. Each grade is its own market.
 CREATE TABLE IF NOT EXISTS watched_cards (
-    card_id      BIGINT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
-    last_scanned TIMESTAMPTZ NOT NULL
+    card_id      BIGINT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    grade        TEXT NOT NULL DEFAULT '',
+    last_scanned TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (card_id, grade)
+);
+
+-- Which price guide product each card is, so all its grades come from one lookup.
+CREATE TABLE IF NOT EXISTS guide_products (
+    card_id    BIGINT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    product_id TEXT,                        -- NULL when the guide has no certain match
+    checked_at TIMESTAMPTZ NOT NULL
+);
+
+-- Databases made before graded cards were supported. Skipped, without locking, once done.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema() AND table_name = 'watched_cards' AND column_name = 'grade') THEN
+        ALTER TABLE reference_prices ADD COLUMN IF NOT EXISTS grade TEXT NOT NULL DEFAULT '';
+        ALTER TABLE listings ADD COLUMN IF NOT EXISTS grade TEXT NOT NULL DEFAULT '';
+        ALTER TABLE watched_cards ADD COLUMN grade TEXT NOT NULL DEFAULT '', DROP CONSTRAINT watched_cards_pkey,
+            ADD PRIMARY KEY (card_id, grade);
+    END IF;
+END $$;
+
+-- Marketplace accounts people have linked. The token is encrypted; the browser holds the only copy of its session id.
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    session_hash TEXT NOT NULL,
+    site         TEXT NOT NULL,
+    user_name    TEXT NOT NULL,
+    token        BYTEA NOT NULL,
+    linked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_hash, site)
 );
 
 CREATE TABLE IF NOT EXISTS model_fits (

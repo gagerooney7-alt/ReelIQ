@@ -16,9 +16,10 @@ export class Scanner {
   private stream: MediaStream | null = null;
   private busy = true; // until the worker has loaded
   private running = false;
+  private wanted = false; // whether the camera should be on; starting it takes a moment, and that can change meanwhile
   private lastSent = 0;
   private gap = FRAME_GAP;
-  private seen = new Set<number>();
+  private seen = new Set<string>();
 
   constructor(private video: HTMLVideoElement, canvas: HTMLCanvasElement, controls: HTMLElement[], private events: ScannerEvents) {
     this.overlay = new Overlay(canvas, controls);
@@ -26,6 +27,7 @@ export class Scanner {
   }
 
   async start() {
+    this.wanted = true;
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("", "InsecureContext");
     this.stream ??= await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -36,18 +38,24 @@ export class Scanner {
       } as MediaTrackConstraints,
     });
     this.video.srcObject = this.stream;
-    await this.video.play();
+    try {
+      await this.video.play();
+    } catch (e) {
+      if (this.wanted) throw e; // otherwise it was paused before it got going
+    }
+    if (!this.wanted) return this.video.pause();
+    if (this.running) return;
     this.running = true;
     this.loop();
   }
 
   pause() {
-    this.running = false;
+    this.wanted = this.running = false;
     this.video.pause();
   }
 
   async resume() {
-    if (this.running) return;
+    if (this.wanted) return;
     // iOS ends camera tracks while the app is in the background.
     if (this.stream?.getTracks().some((t) => t.readyState === "ended")) this.stream = null;
     this.send({ type: "reset" });
@@ -94,7 +102,7 @@ export class Scanner {
       if (!this.running) return;
       this.overlay.update(m.tracks, m.width, m.height, m.time);
       const before = this.seen.size;
-      for (const t of m.tracks) if (t.result) this.seen.add(t.result.card.id);
+      for (const { result: r } of m.tracks) if (r?.card) this.seen.add(`${r.card.id} ${r.graded?.grade ?? ""}`);
       if (this.seen.size !== before) this.events.onCount(this.seen.size);
     }
   }

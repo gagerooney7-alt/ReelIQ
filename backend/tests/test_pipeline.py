@@ -9,6 +9,7 @@ from reeliq.catalog.base import CatalogCard, ReferencePrice
 from reeliq.config import settings
 from reeliq.db import migrate, upsert_cards
 from reeliq.market.ebay import outcome, title_matches, track
+from reeliq.market import guide
 from reeliq.market.service import load_observations, quote
 from reeliq.market.train import train
 from reeliq.recognize import FEATURES, CardText, features, probabilities, read_text, with_lead
@@ -58,7 +59,7 @@ def test_outcome():
 
 def test_tracker_records_a_sale(conn):
     [cid] = add_cards(conn, 1)
-    conn.execute("INSERT INTO watched_cards VALUES (%s, %s)", (cid, NOW))
+    conn.execute("INSERT INTO watched_cards (card_id, last_scanned) VALUES (%s, %s)", (cid, NOW))
 
     class Fake:
         live, status = True, "IN_STOCK"
@@ -137,8 +138,82 @@ def test_lead_goes_only_to_the_best_artwork_match():
 ])
 def test_magic_set_code_and_number(monkeypatch, lines):
     box = lambda y: [[0, y * 670 - 9], [90, y * 670 - 9], [90, y * 670 + 9], [0, y * 670 + 9]]  # noqa: E731
-    monkeypatch.setattr("reeliq.recognize._ocr", lambda: lambda _: ([(box(y), t, 0.99) for t, y in lines], None))
+    monkeypatch.setattr("reeliq.recognize._ocr", lambda: lambda _, **k: ([(box(y), t, 0.99) for t, y in lines], None))
     text = read_text(np.zeros((670, 480, 3), np.uint8), upright=False)
     card = {"name": "Karplusan Forest", "number": "314", "total": None, "set": "BLC", "visual": None}
     assert dict(zip(FEATURES, features(card, text)))["name_and_number"] == 1.0
     assert dict(zip(FEATURES, features({**card, "set": "DMU"}, text)))["name_and_number"] == 0.0
+
+
+def sale(conn, i, cid, grade, price, ended):
+    conn.execute(
+        "INSERT INTO listings (source, listing_id, card_id, grade, price, listed_at, first_seen_at, last_seen_at, ended_at, outcome)"
+        " VALUES ('t',%s,%s,%s,%s,%s,%s,%s,%s,'sold')", (str(i), cid, grade, price, *[ended - timedelta(days=2)] * 2, ended, ended))
+
+
+def test_graded_and_ungraded_prices_never_mix(conn):
+    [cid] = add_cards(conn, 1)  # ungraded price published: 10
+    assert quote(conn, cid, NOW).price.value == 10
+    assert quote(conn, cid, NOW, "PSA 10").price.value is None  # and no fallback to it
+    for i, (grade, price) in enumerate([("PSA 10", 200), ("PSA 10", 210), ("PSA 10", 190), ("PSA 9", 60), ("PSA 9", 62), ("PSA 9", 58)]):
+        sale(conn, i, cid, grade, price, NOW - timedelta(days=3))
+    assert quote(conn, cid, NOW, "PSA 10").price.value == 200
+    assert quote(conn, cid, NOW, "PSA 9").price.value == 60
+    assert quote(conn, cid, NOW, "CGC 10").price.value is None
+    assert quote(conn, cid, NOW).price.value == 10
+    history, _ = load_observations(conn, NOW, cid, "PSA 9")
+    assert len(history) == 3
+
+
+def test_card_groups_keep_their_ids_between_snapshots(conn):
+    a, b = add_cards(conn, 2)
+    sale(conn, 1, b, "PSA 10", 200, NOW - timedelta(days=20))
+    sale(conn, 2, b, "", 10, NOW - timedelta(days=20))
+    before, _ = load_observations(conn, NOW - timedelta(days=10))
+    sale(conn, 3, a, "", 10, NOW - timedelta(days=1))
+    after, _ = load_observations(conn, NOW)
+    assert set(before.card) < set(after.card)
+
+
+def test_title_filter_for_graded_listings():
+    ok = lambda t, cond="2750": title_matches(t, "Charizard", "4", "102", "PSA 10", cond)  # noqa: E731
+    assert ok("Charizard 4/102 PSA 10 GEM MINT")
+    assert not ok("Charizard 4/102 PSA 9") and not ok("Charizard 4/102 PSA 10", "4000") and not ok("Charizard 4/102")
+    raw = lambda t, name, cond=None: title_matches(t, name, "33", "181", "", cond)  # noqa: E731
+    assert raw("Pikachu Zekrom Tag Team 33/181", "Pikachu Zekrom Tag Team")
+    assert not raw("Pikachu Zekrom Tag Team 33/181 PSA 10", "Pikachu Zekrom Tag Team")
+    assert not raw("Pikachu Zekrom Tag Team 33/181", "Pikachu Zekrom Tag Team", "2750")
+
+
+GUIDE = [
+    {"id": "1", "product-name": "Charizard #4", "console-name": "Pokemon Base Set"},
+    {"id": "2", "product-name": "Charizard [1st Edition] #4", "console-name": "Pokemon Base Set"},
+    {"id": "3", "product-name": "Charizard #4", "console-name": "Pokemon Celebrations"},
+    {"id": "4", "product-name": "Michael Jordan #57", "console-name": "Basketball Cards 1986 Fleer"},
+    {"id": "5", "product-name": "Michael Jordan #57", "console-name": "Basketball Cards 1996 Fleer"},
+]
+
+
+def test_price_guide_match_must_be_certain():
+    assert guide.choose(GUIDE, "Charizard", "4", "Base Set") == "1"
+    assert guide.choose(GUIDE, "Charizard", "4", "Base Set", "1st Edition") == "2"
+    assert guide.choose(GUIDE, "Charizard", "5", "Base Set") is None
+    assert guide.choose(GUIDE, "Charizard", "4", "") is None  # which set?
+    assert guide.choose(GUIDE, "", "57", "", "1986 FLEER MICHAEL JORDAN #57") == "4"
+    assert guide.choose(GUIDE, "", "57", "", "1987 FLEER MICHAEL JORDAN #57") is None
+
+
+def test_price_guide_fills_every_grade_and_sports_cards(conn, monkeypatch):
+    prices = {"manual-only-price": 1250000, "graded-price": 210000, "box-only-price": 400000}
+    monkeypatch.setattr(guide.settings, "pricecharting_token", "test")
+    monkeypatch.setattr(guide, "_get", lambda site, path, **p: {"products": GUIDE} if path == "products" else
+                        next(g for g in GUIDE if g["id"] == p["id"]) | prices)
+    guide._search_label.cache_clear()
+    cid, name = guide.from_label(conn, ("1986 FLEER", "MICHAEL JORDAN", "#57"))
+    assert name == "Michael Jordan"
+    now = datetime.now(timezone.utc)
+    ten, nine = quote(conn, cid, now, "PSA 10").price, quote(conn, cid, now, "SGC 9").price
+    assert (ten.value, ten.basis) == (12500, "market_reference")
+    assert (nine.value, nine.basis) == (2100, "any_service_reference")
+    assert quote(conn, cid, now, "SGC 10").price.value is None
+    assert quote(conn, cid, now, "PSA 9 OC").price.value is None  # off-centre sells for less than a plain 9

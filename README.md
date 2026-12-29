@@ -2,6 +2,8 @@
 
 Point a phone at a table or binder of trading cards. ReelIQ boxes every card in the live
 camera view and shows two things on each: what it sells for, and the chance it sells within 7 days.
+Graded cards are marked with their grade and priced for that grade. The Selling tab helps you list a
+card at a realistic price and follow it until it sells.
 
 ## How it works
 
@@ -11,6 +13,7 @@ camera view and shows two things on each: what it sells for, and the chance it s
 | Follow cards | Phone | Motion-predicted tracking, so each result stays on its card as the camera moves |
 | Pick frames | Phone | Sends only sharp, new views of cards not yet identified; unchanged frames are skipped |
 | Identify | Server | Text recognition plus artwork matching (pgvector), combined into one probability |
+| Read grades | Server | Reads the label of a graded card's case, then identifies the card inside |
 | Price | Server | Median of recent sales, or else a published market price less than 30 days old |
 | 7-day chance | Server | Survival model fitted to observed listings |
 
@@ -62,6 +65,47 @@ approved partners, so ReelIQ measures time-to-sale itself by watching listings f
 `REELIQ_EBAY_CLIENT_ID` and `REELIQ_EBAY_CLIENT_SECRET` (free at developer.ebay.com), run the tracker
 on schedule, and expect several weeks before the first model passes validation.
 
+## Graded cards
+
+Labels from PSA, BGS/BVG, CGC/CSG, SGC, TAG, ACE, HGA and GMA are read, including half grades, special
+tiers such as Pristine and Black Label, and PSA qualifiers. Each grade is priced as its own market. If a
+card is in a case but the label can't be read, it is marked as graded and gets **no price**, because the
+ungraded price could be far off.
+
+**A new install shows N/A for graded prices**, because the free price sources only cover ungraded cards.
+They appear from either of these:
+
+- `REELIQ_PRICECHARTING_TOKEN`: a paid PriceCharting / SportsCardsPro API subscription. It also lets
+  graded sports cards be identified from their label.
+- The eBay tracker, once it has seen enough sales of that card in that grade.
+
+## Selling
+
+| Site | How it works |
+|---|---|
+| eBay | Link your account, then post, reprice, end and track listings from the app |
+| TCGplayer, Whatnot, Mercari, Facebook Marketplace, trades | The app writes the listing for you to paste, then you track it in the Selling tab |
+
+To turn on eBay linking, create an app at developer.ebay.com, add a redirect (eBay calls it a RuName) whose
+accept URL is `https://YOUR-DOMAIN/v1/ebay/callback`, and set:
+
+| Setting | Value |
+|---|---|
+| `REELIQ_EBAY_CLIENT_ID`, `REELIQ_EBAY_CLIENT_SECRET` | From your eBay app |
+| `REELIQ_EBAY_REDIRECT_NAME` | The RuName |
+| `REELIQ_SECRET_KEY` | Long random text, for example from `openssl rand -hex 32`. Changing it unlinks everyone |
+
+To practice first, set `REELIQ_EBAY_API_URL=https://api.sandbox.ebay.com` and
+`REELIQ_EBAY_AUTH_URL=https://auth.sandbox.ebay.com` with sandbox keys.
+
+- **Nothing is posted without a final check** by the seller, using their own photos.
+- **Suggested prices** are the 20th, 50th and 80th percentile of tracked sales, or a single published price.
+  With neither, the seller types their own.
+- **What you keep** uses each site's standard fees as of December 2026, in `web/src/app/sites.ts`. Accounts differ.
+- **Where data lives:** eBay sign-ins are encrypted in the database. Saved cards, purchase prices and
+  pasted listings stay in the browser, so clearing its data removes them.
+- Only the first 200 listings of each kind are read from eBay.
+
 ## Coverage
 
 | Game | Catalog | Prices | Artwork matching |
@@ -91,6 +135,12 @@ were identified within 2 seconds, and seven of nine on a binder page.
 
 **These are not photographs.** Foil, sleeves, hands and dim rooms have not been tested, so expect
 lower numbers until it has been tried on a phone.
+
+**Graded cards** were tested on drawn labels around real card scans, not on real cases: in a live
+browser run, all eight cards in view (six services, two ungraded) were read correctly. Three ungraded test
+videos were never marked as graded in the final run.
+
+**eBay linking and posting** were tested against a stand-in for eBay (`backend/tests/fake_ebay.py`), not the real site.
 
 Known limits:
 

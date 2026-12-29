@@ -1,9 +1,12 @@
-import type { Detection } from "./detect";
-import { alignCorners, area, centroid, dist, intersectionArea, iou, type Point, type Quad } from "./geometry";
+import type { Kind } from "../types";
+import { isCaseAround, type Detection } from "./detect";
+import { alignCorners, area, centroid, dist, intersectionArea, iou, nearest, type Point, type Quad } from "./geometry";
 
 export type Track = {
   id: number;
-  quad: Quad;
+  quad: Quad; // the card itself, or the whole case when kind is "case"
+  kind: Kind;
+  casedScore: number;
   velocity: Point; // px per ms
   hits: number;
   confirmed: boolean;
@@ -15,6 +18,7 @@ const CONFIRM_HITS = 3;
 const CAMERA_GAIN = 0.75;
 const TENTATIVE_TTL = 200;
 const CONFIRMED_TTL = 700;
+const CASED = 4, CASED_MAX = 12; // evidence for a case: +2 per sighting, -1 per sighting of the card without one
 
 /** Multi-object tracker: motion prediction, two-stage matching, jitter-free smoothing. */
 export class Tracker {
@@ -22,10 +26,12 @@ export class Tracker {
   private nextId = 1;
   private lastTime = 0;
 
-  update(detections: Detection[], now: number): Track[] {
+  update(all: Detection[], now: number): Track[] {
     const dt = this.lastTime ? Math.min(now - this.lastTime, 200) : 0;
     this.lastTime = now;
     const predicted = this.tracks.map((t) => shift(t.quad, t.velocity.x * dt, t.velocity.y * dt));
+
+    const detections = all.filter((d) => !this.sameCase(d, predicted, now));
 
     const freeT = new Set(this.tracks.keys());
     const freeD = new Set(detections.keys());
@@ -46,7 +52,13 @@ export class Tracker {
       });
     }
     this.match(predicted, detections, freeT, freeD, (ti, di) => pairs.push([ti, di]));
-    for (const [ti, di] of pairs) this.apply(this.tracks[ti], predicted[ti], detections[di].quad, now, dt);
+    for (const [ti, di] of pairs) {
+      const t = this.tracks[ti], kind = detections[di].kind ?? "card";
+      this.apply(t, predicted[ti], detections[di].quad, now, dt);
+      if (kind === "cased") this.sawCase(t);
+      else if (kind === "card") t.casedScore = Math.max(0, t.casedScore - 1);
+      if (t.kind !== "cased" || t.casedScore === 0) t.kind = kind === "cased" ? "card" : kind;
+    }
 
     for (const ti of freeT) {
       this.tracks[ti].quad = predicted[ti];
@@ -58,13 +70,42 @@ export class Tracker {
       // One twice the size is not: it was several cards merged, and must not block the real ones.
       if (this.tracks.some((t) => iou(t.quad, quad) > 0.3 && area(quad) > 0.6 * area(t.quad))) continue;
       this.tracks.push({
-        id: this.nextId++, quad, velocity: { x: 0, y: 0 }, hits: 1,
+        id: this.nextId++, quad, kind: detections[di].kind === "cased" ? "card" : detections[di].kind ?? "card",
+        casedScore: detections[di].kind === "cased" ? 2 : 0, velocity: { x: 0, y: 0 }, hits: 1,
         confirmed: false, lastSeen: now, firstSeen: now,
       });
     }
     this.tracks = this.tracks.filter(
       (t) => now - t.lastSeen <= (t.confirmed ? CONFIRMED_TTL : TENTATIVE_TTL) && !this.isMerger(t));
     return this.tracks.filter((t) => t.confirmed);
+  }
+
+  /**
+   * From one frame to the next the detector may see a case's outline, the card in it, or both.
+   * All are the same item, so an outline only refreshes a card already being followed, and a
+   * card found inside a followed outline takes over from it.
+   */
+  private sameCase(d: Detection, predicted: Quad[], now: number): boolean {
+    for (const [i, t] of this.tracks.entries()) {
+      const p = predicted[i];
+      if (t.kind !== "case" && d.kind !== "cased" && isCaseAround(d.quad, p)) {
+        t.lastSeen = now;
+        this.sawCase(t);
+        return true;
+      }
+      if (t.kind === "case" && d.kind !== "case" && isCaseAround(p, d.quad)) {
+        predicted[i] = nearest(d.quad, p, [0, 2]);
+        t.quad = predicted[i];
+        t.casedScore = CASED;
+        t.kind = "cased";
+      }
+    }
+    return false;
+  }
+
+  private sawCase(t: Track) {
+    t.casedScore = Math.min(CASED_MAX, t.casedScore + 2);
+    if (t.casedScore >= CASED) t.kind = "cased";
   }
 
   /** Two or more confirmed cards now sit inside this box, so it was never one card. */

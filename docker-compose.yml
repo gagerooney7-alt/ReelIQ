@@ -11,6 +11,11 @@ services:
       REELIQ_DATABASE_URL: postgresql://reeliq:reeliq@db:5432/reeliq
       REELIQ_EBAY_CLIENT_ID: ${REELIQ_EBAY_CLIENT_ID:-}
       REELIQ_EBAY_CLIENT_SECRET: ${REELIQ_EBAY_CLIENT_SECRET:-}
+      REELIQ_EBAY_REDIRECT_NAME: ${REELIQ_EBAY_REDIRECT_NAME:-}
+      REELIQ_SECRET_KEY: ${REELIQ_SECRET_KEY:-}
+      REELIQ_EBAY_API_URL: ${REELIQ_EBAY_API_URL:-https://api.ebay.com}
+      REELIQ_EBAY_AUTH_URL: ${REELIQ_EBAY_AUTH_URL:-https://auth.ebay.com}
+      REELIQ_PRICECHARTING_TOKEN: ${REELIQ_PRICECHARTING_TOKEN:-}
     volumes: ["models:/app/backend/models"]
     depends_on: { db: { condition: service_healthy } }
     ports: ["127.0.0.1:8000:8000"]

@@ -53,28 +53,36 @@ class Match:
     probability: float
 
 
-def _ocr():
-    if not hasattr(_local, "ocr"):
+def _ocr(small: bool = False):
+    """`small` looks for text at reduced size, three times faster. Enough for the large print on a label."""
+    name = "ocr_small" if small else "ocr"
+    if not hasattr(_local, name):
         from rapidocr_onnxruntime import RapidOCR
 
-        _local.ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1, det_limit_side_len=480)
-    return _local.ocr
+        setattr(_local, name, RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1, det_limit_side_len=480,
+                                       det_limit_type="max" if small else "min"))
+    return getattr(_local, name)
 
 
 def strip_zeros(n: str) -> str:
     return re.sub(r"^([A-Za-z]*)0+(?=\d)", r"\1", n)
 
 
-def read_text(bgr: np.ndarray, upright: bool = True) -> CardText:
-    """Set codes and bare numbers count only at the bottom edge, or at both if the crop may be upside down."""
-    result, _ = _ocr()(bgr)
-    h = bgr.shape[0]
-    out = CardText()
+def ocr_lines(bgr: np.ndarray, label: bool = False) -> list[tuple[str, float, float]]:
+    """Text, centre height and size of each line. On a label, upside-down lines are left out: they are a neighbour's."""
+    result, _ = _ocr(small=True)(bgr, use_cls=False) if label else _ocr()(bgr)
+    h, out = bgr.shape[0], []
     for points, text, confidence in result or []:
         if float(confidence) < 0.5:
             continue
         ys = [p[1] for p in points]
-        out.lines.append((text.strip(), sum(ys) / 4 / h, (max(ys) - min(ys)) / h))
+        out.append((text.strip(), sum(ys) / 4 / h, (max(ys) - min(ys)) / h))
+    return out
+
+
+def read_text(bgr: np.ndarray, upright: bool = True) -> CardText:
+    """Set codes and bare numbers count only at the bottom edge, or at both if the crop may be upside down."""
+    out = CardText(ocr_lines(bgr))
     for text, y, _ in out.lines:
         for a, b in _FRACTION.findall(text):
             out.numbers.append((strip_zeros(a), strip_zeros(b)))
@@ -212,11 +220,21 @@ def _best(found: dict[int, dict], text: CardText, stage: str) -> Match | None:
     return Match(card_id, found[card_id]["name"], round(float(p[i]), 3))
 
 
-def recognize(conn: psycopg.Connection, bgr: np.ndarray) -> Match | None:
-    """`bgr` is a perspective-corrected portrait crop that may be upside down."""
-    found, img, v = look(conn, bgr)
+def settle(conn: psycopg.Connection, view: tuple[dict[int, dict], np.ndarray, np.ndarray],
+           extra: CardText | None = None) -> Match | None:
+    """Decide which card a view shows. `extra` is text from outside the card, such as a grading label."""
+    found, img, v = view
     match = _best(found, CardText(), "artwork")
     if match:
         return match
     found, text = read(conn, found, img, v)
+    if extra and extra.names:
+        text.names += extra.names
+        text.loose |= extra.loose
+        found = found | by_text(conn, CardText(names=extra.names, loose=extra.loose), v)
     return _best(found, text, "full")
+
+
+def recognize(conn: psycopg.Connection, bgr: np.ndarray) -> Match | None:
+    """`bgr` is a perspective-corrected portrait crop that may be upside down."""
+    return settle(conn, look(conn, bgr))

@@ -1,5 +1,5 @@
 import type { LiveTrack } from "../types";
-import type { Point, Quad } from "../vision/geometry";
+import { caseAround, type Point, type Quad } from "../vision/geometry";
 import { money, percent, tier, type Tier } from "./format";
 
 export const COLORS: Record<Tier, string> = {
@@ -49,7 +49,7 @@ export class Overlay {
   /** The identified card under a tap, in CSS pixels. */
   hit(p: Point): LiveTrack | null {
     for (const s of this.shown.values()) {
-      const q = this.toView(s.quad);
+      const q = this.outline(s);
       const inside = q.every((a, i) => {
         const b = q[(i + 1) % 4];
         return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= 0;
@@ -100,6 +100,12 @@ export class Overlay {
     return t.quad.map((p) => ({ x: p.x + t.velocity.x * lead, y: p.y + t.velocity.y * lead })) as Quad;
   }
 
+  /** Outline to draw. A graded card is outlined around its whole case, label included. */
+  private outline(s: Shown): Quad {
+    const { kind, result: r } = s.track;
+    return this.toView(kind !== "case" && r?.graded ? caseAround(s.quad, r.turned) : s.quad);
+  }
+
   private toView(q: Quad): Quad {
     const { clientWidth: w, clientHeight: h } = this.canvas;
     const k = Math.max(w / this.video.width, h / this.video.height); // object-fit: cover
@@ -109,9 +115,9 @@ export class Overlay {
 
   private box(s: Shown) {
     const { ctx } = this, r = s.track.result;
-    const q = this.toView(s.quad);
+    const q = this.outline(s);
     ctx.globalAlpha = s.opacity * (r ? 1 : 0.55);
-    ctx.lineWidth = r ? 3 : 1.5;
+    ctx.lineWidth = r?.graded ? 4.5 : r ? 3 : 1.5;
     ctx.strokeStyle = COLORS[r ? tier(r.sell_7d.probability) : "none"];
     ctx.lineJoin = "round";
     ctx.beginPath();
@@ -127,12 +133,13 @@ export class Overlay {
 
   private label(s: Shown, w: number, h: number) {
     const { ctx } = this, r = s.track.result!;
-    const q = this.toView(s.quad);
+    const q = this.outline(s), badge = r.graded ? r.graded.grade ?? "" : null;
     const width = Math.max(...q.map((p) => p.x)) - Math.min(...q.map((p) => p.x));
     const k = Math.min(1.15, Math.max(0.72, width / 150));
-    const price = money(r.price.value);
-    const chance = percent(r.sell_7d.probability), rest = " SELL IN 7 DAYS";
-    const big = `700 ${24 * k}px ${FONT}`, bold = `700 ${12.5 * k}px ${FONT}`, thin = `500 ${10.5 * k}px ${FONT}`;
+    const reading = badge === ""; // in a grading case, but the label is not legible yet
+    const price = reading ? "Move closer" : money(r.price.value);
+    const chance = reading ? "" : percent(r.sell_7d.probability), rest = reading ? "TO READ THE GRADE" : " SELL IN 7 DAYS";
+    const big = `700 ${(reading ? 17 : 24) * k}px ${FONT}`, bold = `700 ${12.5 * k}px ${FONT}`, thin = `500 ${10.5 * k}px ${FONT}`;
     ctx.font = big;
     const wPrice = ctx.measureText(price).width;
     ctx.font = bold;
@@ -140,7 +147,13 @@ export class Overlay {
     ctx.font = thin;
     const wRest = ctx.measureText(rest).width;
     const tick = s.saved ? 20 * k : 0; // room for the saved mark beside the price
-    const pad = 9 * k, bw = Math.max(wPrice + tick, wChance + wRest) + pad * 2, bh = 50 * k;
+    const small = `700 ${10 * k}px ${FONT}`, name = `800 ${15 * k}px ${FONT}`;
+    ctx.font = small;
+    const wGraded = badge === null ? 0 : ctx.measureText("GRADED").width;
+    ctx.font = name;
+    const wBadge = badge ? ctx.measureText(badge).width + 7 * k : 0;
+    const band = badge === null ? 0 : 22 * k; // graded cards carry their grade in a white band
+    const pad = 9 * k, bw = Math.max(wPrice + tick, wChance + wRest, wGraded + wBadge) + pad * 2, bh = 50 * k + band;
     const cx = (q[0].x + q[2].x) / 2, bottom = Math.max(...q.map((p) => p.y));
     const x = clamp(cx - bw / 2, 6, w - bw - 6);
     let y = clamp(bottom - bh - 8 * k, 6, h - bh - 6);
@@ -159,6 +172,18 @@ export class Overlay {
     ctx.roundRect(x, y, bw, bh, 8 * k);
     ctx.fill();
     ctx.textBaseline = "alphabetic";
+    if (badge !== null) {
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.roundRect(x, y, bw, band, [8 * k, 8 * k, 0, 0]);
+      ctx.fill();
+      ctx.fillStyle = "#0a0b0e";
+      ctx.font = name;
+      ctx.fillText(badge, x + pad, y + 16.5 * k);
+      ctx.font = small;
+      ctx.fillText("GRADED", badge ? x + bw - pad - wGraded : x + pad, y + 15.5 * k);
+      y += band;
+    }
     ctx.fillStyle = "#fff";
     ctx.font = big;
     ctx.fillText(price, x + pad, y + 25 * k);
