@@ -259,7 +259,7 @@ describe("grading cases", () => {
     const t = new Tracker(), card = box(100, 122, 80, 113, 0), whole = box(114, 108, 104, 150, 0); // an outline seen off-centre
     for (let i = 0; i < 30; i++) {
       const out = t.update([i % 3 === 1 ? { quad: whole, kind: "case", score: 1 } : { quad: card, kind: "cased", score: 1 }], 1000 + i * 40);
-      for (const x of out) expect(Math.max(iou(x.quad, card), iou(x.quad, whole))).toBeGreaterThan(0.9);
+      for (const x of out) expect(iou(x.quad, card)).toBeGreaterThan(0.9);
     }
   });
 
