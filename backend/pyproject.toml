@@ -1,0 +1,29 @@
+[project]
+name = "reeliq"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "ai-edge-litert",
+  "fastapi",
+  "httpx",
+  "numpy",
+  "onnxruntime",
+  "opencv-python-headless",
+  "psycopg[binary,pool]",
+  "pydantic-settings",
+  "python-multipart",
+  "rapidocr-onnxruntime",
+  "scipy",
+  "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

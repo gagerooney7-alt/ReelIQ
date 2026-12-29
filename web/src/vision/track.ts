@@ -98,21 +98,24 @@ export class Tracker {
     }
   }
 
+  /**
+   * Alpha-beta filter. Smoothing is applied around the *predicted* position, so a
+   * steady pan has no lag, while small errors on a still card are averaged away.
+   */
   private apply(t: Track, measured: Quad, now: number, dt: number) {
-    const q = alignCorners(measured, t.quad);
-    const before = centroid(t.quad);
-    const size = Math.sqrt(area(q));
-    // Heavy smoothing when still (no shimmer), nearly none when moving (no lag).
-    const move = dist(centroid(q), before) / size;
-    const alpha = Math.min(0.95, 0.15 + Math.max(0, move - 0.025) * 14);
-    t.quad = t.quad.map((p, i) => ({
+    const expected = shift(t.quad, t.velocity.x * dt, t.velocity.y * dt);
+    const q = alignCorners(measured, expected);
+    const from = centroid(expected), to = centroid(q);
+    const error = dist(from, to) / Math.sqrt(area(q));
+    const alpha = Math.min(0.9, 0.18 + Math.max(0, error - 0.03) * 20);
+    t.quad = expected.map((p, i) => ({
       x: p.x + alpha * (q[i].x - p.x), y: p.y + alpha * (q[i].y - p.y),
     })) as Quad;
     if (dt > 0) {
-      const after = centroid(t.quad);
+      const beta = (alpha * alpha) / (2 - alpha);
       t.velocity = {
-        x: 0.5 * t.velocity.x + 0.5 * ((after.x - before.x) / dt),
-        y: 0.5 * t.velocity.y + 0.5 * ((after.y - before.y) / dt),
+        x: t.velocity.x + (beta * (to.x - from.x)) / dt,
+        y: t.velocity.y + (beta * (to.y - from.y)) / dt,
       };
     }
     t.hits++;

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS cards (
     image_url     TEXT,
     extra         JSONB NOT NULL DEFAULT '{}',
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    price_checked_at TIMESTAMPTZ,             -- last time published prices were looked up
     UNIQUE (source, source_id)
 );
 CREATE INDEX IF NOT EXISTS cards_name_trgm ON cards USING gin (lower(name) gin_trgm_ops);
@@ -62,6 +63,12 @@ CREATE TABLE IF NOT EXISTS listings (
     PRIMARY KEY (source, listing_id)
 );
 CREATE INDEX IF NOT EXISTS listings_card ON listings (card_id, outcome, ended_at);
+
+-- Cards people have scanned recently; the listing tracker follows these.
+CREATE TABLE IF NOT EXISTS watched_cards (
+    card_id      BIGINT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    last_scanned TIMESTAMPTZ NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS model_fits (
     id         BIGSERIAL PRIMARY KEY,

@@ -15,7 +15,7 @@ BATCH = 1000
 async def ingest(keys: list[str]) -> None:
     with psycopg.connect(settings.database_url) as conn:
         migrate(conn)
-        async with httpx.AsyncClient(headers={"User-Agent": "ReelIQ/0.1"}) as client:
+        async with httpx.AsyncClient(headers={"User-Agent": "card-catalog-importer/1.0", "Accept": "application/json"}) as client:
             for key in keys:
                 batch, total = [], 0
                 async for card in PROVIDERS[key].cards(client):

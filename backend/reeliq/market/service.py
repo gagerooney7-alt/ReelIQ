@@ -8,9 +8,11 @@ import numpy as np
 import psycopg
 
 from .pricing import PriceEstimate, Sale, estimate_price
+from .reference import refresh
 from .sellthrough import FittedModel, Observations, Prediction
 
 TRAINING_WINDOW = timedelta(days=120)
+MAX_REFERENCE_AGE = timedelta(days=30)  # older published prices are not shown as current
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,9 @@ def price_card(conn: psycopg.Connection, card_id: int, now: datetime) -> PriceEs
         (card_id, now - timedelta(days=90)))]
     ref = conn.execute(
         """SELECT market FROM reference_prices WHERE card_id=%s AND currency='USD' AND market > 0
-           ORDER BY (variant = 'normal') DESC, market ASC LIMIT 1""", (card_id,)).fetchone()
+             AND as_of > %s
+           ORDER BY (variant = 'normal') DESC, market ASC LIMIT 1""",
+        (card_id, now - MAX_REFERENCE_AGE)).fetchone()
     return estimate_price(sales, now, float(ref[0]) if ref else None)
 
 
@@ -74,6 +78,7 @@ def latest_model(conn: psycopg.Connection) -> FittedModel | None:
 
 def quote(conn: psycopg.Connection, card_id: int, now: datetime | None = None) -> Quote:
     now = now or datetime.now(timezone.utc)
+    refresh(conn, card_id)
     price = price_card(conn, card_id, now)
     if price.value is None:
         return Quote(card_id, price, Prediction(None, reason="no_price"))

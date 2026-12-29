@@ -4,10 +4,13 @@ import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from psycopg_pool import ConnectionPool
 
 from .config import settings
@@ -32,6 +35,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ReelIQ", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=2000)
 
 
 def market_json(q: Quote) -> dict:
@@ -52,12 +56,14 @@ def _identify(data: bytes) -> dict | None:
         match = recognize(conn, image)
         if match is None:
             return None
+        conn.execute("INSERT INTO watched_cards VALUES (%s, now()) ON CONFLICT (card_id) DO UPDATE"
+                     " SET last_scanned = now()", (match.card_id,))
         row = conn.execute("SELECT game, set_name, number, image_url FROM cards WHERE id=%s",
                            (match.card_id,)).fetchone()
         return {
             "card": {"id": match.card_id, "name": match.name, "game": row[0], "set": row[1],
                      "number": row[2], "image": row[3]},
-            "confidence": match.score, **market_json(quote(conn, match.card_id)),
+            "confidence": match.probability, **market_json(quote(conn, match.card_id)),
         }
 
 
@@ -91,3 +97,17 @@ def health() -> dict:
         model = conn.execute("SELECT metrics FROM model_fits WHERE accepted ORDER BY fitted_at DESC LIMIT 1").fetchone()
     return {"cards": cards, "embedded": embedded, "listings": listings,
             "sell_through_model": model[0] if model else None}
+
+
+class WebApp(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        # Built assets have content hashes in their names, so they never change.
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if path.startswith("assets") else "no-cache")
+        return response
+
+
+WEB = Path(__file__).resolve().parents[2] / "web" / "dist"
+if WEB.is_dir():
+    app.mount("/", WebApp(directory=WEB, html=True), name="web")

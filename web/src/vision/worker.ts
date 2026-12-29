@@ -10,7 +10,7 @@ const DETECT_SIDE = 480;
 const CROP_W = 480, CROP_H = 670;
 const MAX_REQUESTS = 2, CROPS_PER_REQUEST = 4;
 const MIN_SHARPNESS = 25;
-const STILL = 1.2; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
+const STILL = 0.6; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
 
 const post = (m: FromWorker) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(m);
 const tracker = new Tracker();
@@ -21,6 +21,8 @@ const thumb = new OffscreenCanvas(32, 32);
 const thumbCtx = thumb.getContext("2d", { willReadFrequently: true })!;
 const full = new OffscreenCanvas(1, 1);
 const fullCtx = full.getContext("2d", { willReadFrequently: true })!;
+
+thumbCtx.imageSmoothingQuality = "high"; // average out sensor noise
 
 let cv: any;
 let lastThumb: Uint8ClampedArray | null = null;

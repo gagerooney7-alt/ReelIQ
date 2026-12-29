@@ -113,6 +113,15 @@ describe("Tracker", () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(1.6);
   });
 
+  it("does not trail behind a slow pan", () => {
+    const t = new Tracker();
+    for (let f = 0; f < 60; f++) {
+      const x = 80 + f * 1.2;
+      const out = t.update([det(at(x, 100))], 1000 + f * 66);
+      if (f > 30) expect(Math.abs(centroid(out[0].quad).x - x)).toBeLessThan(1);
+    }
+  });
+
   it("ignores one-frame blips and drops cards that leave", () => {
     const t = new Tracker();
     expect(t.update([det(at(50, 50))], 1000)).toHaveLength(0);
