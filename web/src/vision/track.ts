@@ -1,5 +1,5 @@
 import type { Detection } from "./detect";
-import { alignCorners, area, centroid, dist, iou, type Point, type Quad } from "./geometry";
+import { alignCorners, area, centroid, dist, intersectionArea, iou, type Point, type Quad } from "./geometry";
 
 export type Track = {
   id: number;
@@ -54,15 +54,24 @@ export class Tracker {
     }
     for (const di of freeD) {
       const quad = detections[di].quad;
-      if (this.tracks.some((t) => now - t.lastSeen <= CONFIRMED_TTL && iou(t.quad, quad) > 0.3)) continue;
+      // An unmatched track that already covers this spot is probably the same card, seen badly.
+      // One twice the size is not: it was several cards merged, and must not block the real ones.
+      if (this.tracks.some((t) => iou(t.quad, quad) > 0.3 && area(quad) > 0.6 * area(t.quad))) continue;
       this.tracks.push({
         id: this.nextId++, quad, velocity: { x: 0, y: 0 }, hits: 1,
         confirmed: false, lastSeen: now, firstSeen: now,
       });
     }
     this.tracks = this.tracks.filter(
-      (t) => now - t.lastSeen <= (t.confirmed ? CONFIRMED_TTL : TENTATIVE_TTL));
+      (t) => now - t.lastSeen <= (t.confirmed ? CONFIRMED_TTL : TENTATIVE_TTL) && !this.isMerger(t));
     return this.tracks.filter((t) => t.confirmed);
+  }
+
+  /** Two or more confirmed cards now sit inside this box, so it was never one card. */
+  private isMerger(t: Track): boolean {
+    const a = area(t.quad);
+    return this.tracks.filter((o) => o !== t && o.confirmed && area(o.quad) < 0.6 * a
+      && intersectionArea(o.quad, t.quad) > 0.85 * area(o.quad)).length >= 2;
   }
 
   /** The frame has not changed: everything visible last time is still there. */
@@ -107,8 +116,8 @@ export class Tracker {
    * Alpha-beta filter. Smoothing is applied around the *predicted* position, so a
    * steady pan has no lag, while small errors on a still card are averaged away.
    */
-  private apply(t: Track, expected: Quad, measured: Quad, now: number, dt: number) {
-    const q = alignCorners(measured, expected);
+  private apply(t: Track, predicted: Quad, detected: Quad, now: number, dt: number) {
+    const { measured: q, tracked: expected } = alignCorners(detected, predicted);
     const from = centroid(expected), to = centroid(q);
     const error = dist(from, to) / Math.sqrt(area(q));
     const alpha = Math.min(0.9, 0.18 + Math.max(0, error - 0.03) * 20);

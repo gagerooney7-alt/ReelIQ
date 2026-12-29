@@ -56,17 +56,26 @@ export function orderCorners(pts: Point[]): Quad {
   return [0, 1, 2, 3].map((i) => p[(start + i) % 4]) as Quad;
 }
 
-/** Rotate the corner order of `q` to line up with `ref`, so corners never swap between frames. */
-export function alignCorners(q: Quad, ref: Quad): Quad {
+const rotate = (q: Quad, s: number) => [0, 1, 2, 3].map((i) => q[(i + s) % 4]) as Quad;
+
+/** The corner order of `q`, out of the given shifts, that best lines up with `ref`. */
+function nearest(q: Quad, ref: Quad, shifts: number[]): Quad {
   const c = centroid(q), r = centroid(ref);
-  let best = 0, bestCost = Infinity;
-  for (let s = 0; s < 4; s++) {
-    let cost = 0;
-    for (let i = 0; i < 4; i++) {
-      const a = q[(i + s) % 4];
-      cost += Math.hypot(a.x - c.x - (ref[i].x - r.x), a.y - c.y - (ref[i].y - r.y));
-    }
-    if (cost < bestCost) { bestCost = cost; best = s; }
+  let best = q, bestCost = Infinity;
+  for (const s of shifts) {
+    const t = rotate(q, s);
+    const cost = t.reduce((sum, a, i) => sum + Math.hypot(a.x - c.x - (ref[i].x - r.x), a.y - c.y - (ref[i].y - r.y)), 0);
+    if (cost < bestCost) { bestCost = cost; best = t; }
   }
-  return [0, 1, 2, 3].map((i) => q[(i + best) % 4]) as Quad;
+  return best;
+}
+
+/**
+ * Match up corners between a new measurement and the tracked quad so they never swap.
+ * The measurement decides which edge is short: a card sliding into view looks wide at
+ * first, and keeping that early guess would leave it sideways for good.
+ */
+export function alignCorners(measured: Quad, tracked: Quad): { measured: Quad; tracked: Quad } {
+  const q = nearest(measured, tracked, [0, 2]);
+  return { measured: q, tracked: nearest(tracked, q, [0, 1, 2, 3]) };
 }

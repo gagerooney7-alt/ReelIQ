@@ -9,6 +9,7 @@ import { Tracker, type Track } from "./track";
 const DETECT_SIDE = 480;
 const CROP_W = 480, CROP_H = 670;
 const MAX_REQUESTS = 2, CROPS_PER_REQUEST = 4;
+const EDGE = 3; // px at detection size
 const MIN_SHARPNESS = 20; // at half size: soft but readable cards score 50+, out-of-focus ones about 6
 const STILL = 0.6; // mean change per thumbnail pixel (0-255) below which a frame is a repeat
 
@@ -87,7 +88,10 @@ function sendForRecognition(bitmap: ImageBitmap, up: number) {
   if (requests >= MAX_REQUESTS) return;
   const now = performance.now();
   const visible = tracks.filter((t) => t.lastSeen >= tracks.reduce((m, x) => Math.max(m, x.lastSeen), 0));
-  const due = queue.due(visible.map((t) => t.id), now, CROPS_PER_REQUEST);
+  // A card cut off by the edge of the frame cannot be read; wait until all of it is in view.
+  const whole = visible.filter((t) => t.quad.every(
+    (p) => p.x > EDGE && p.y > EDGE && p.x < small.width - EDGE && p.y < small.height - EDGE));
+  const due = queue.due(whole.map((t) => t.id), now, CROPS_PER_REQUEST);
   if (!due.length) return;
   full.width = bitmap.width;
   full.height = bitmap.height;

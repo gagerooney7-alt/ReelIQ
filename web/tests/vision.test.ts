@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { beforeAll, describe, expect, it } from "vitest";
-import { detectCards } from "../src/vision/detect";
+import { detectCards, resolveOverlaps } from "../src/vision/detect";
 import { centroid, dist, iou, orderCorners, type Point, type Quad } from "../src/vision/geometry";
 import { Tracker } from "../src/vision/track";
 
@@ -65,6 +65,13 @@ describe("detectCards", () => {
     const cards = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => (
       { x: 150 + c * 84, y: 64 + r * 115, h: 104, deg: 0, color: [YELLOW, BLACK, WHITE][(r + c) % 3] })));
     expect(detectCards(cv, scene(cards))).toHaveLength(9);
+  });
+
+  it("does not report a pair as one card when only one of them is clear", () => {
+    const one = { quad: box(166, 200, 63, 88, 0), score: 1 }, pair = { quad: box(200, 200, 90, 134, 90), score: 1 };
+    expect(resolveOverlaps([pair, one])).toEqual([one]);
+    const art = { quad: box(200, 185, 35, 53, 90), score: 1 }, card = { quad: box(200, 200, 63, 88, 0), score: 1 };
+    expect(resolveOverlaps([art, card])).toEqual([card]);
   });
 
   it("finds nothing on an empty table", () => {
@@ -144,6 +151,29 @@ describe("Tracker", () => {
       if (f > 20) xs.push(centroid(out[0].quad).x);
     }
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(1.6);
+  });
+
+  it("turns a card upright once all of it has slid into view", () => {
+    const t = new Tracker();
+    let out: ReturnType<Tracker["update"]> = [];
+    for (let f = 0; f < 60; f++) {
+      const bottom = 360, top = Math.max(200, 320 - f * 4), height = Math.min(110, bottom - top);
+      const visible = orderCorners([{ x: 100, y: top }, { x: 179, y: top }, { x: 179, y: top + height }, { x: 100, y: top + height }]);
+      out = t.update(height > 40 ? [det(visible)] : [], 1000 + f * 33);
+    }
+    expect(out).toHaveLength(1);
+    const q = out[0].quad;
+    expect(dist(q[0], q[1])).toBeCloseTo(79, 0);
+    expect(dist(q[1], q[2])).toBeCloseTo(110, 0);
+  });
+
+  it("replaces a merged pair with the two real cards", () => {
+    const t = new Tracker();
+    const pair = det(box(200, 200, 88, 134, 90)), left = det(box(166, 200, 63, 88, 0)), right = det(box(234, 200, 63, 88, 0));
+    for (let f = 0; f < 6; f++) t.update([pair], 1000 + f * 33);
+    let out: ReturnType<Tracker["update"]> = [];
+    for (let f = 6; f < 12; f++) out = t.update([left, right], 1000 + f * 33);
+    expect(out).toHaveLength(2);
   });
 
   it("ignores one-frame blips and drops cards that leave", () => {

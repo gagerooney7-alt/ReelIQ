@@ -88,6 +88,16 @@ function rectCorners(r: { center: Point; size: { width: number; height: number }
 const longAxis = (q: Quad) => Math.atan2(q[2].y - q[1].y, q[2].x - q[1].x);
 const parallel = (a: Quad, b: Quad) => Math.abs(Math.cos(longAxis(a) - longAxis(b))) > 0.9;
 
+const longSide = (q: Quad) => (dist(q[1], q[2]) + dist(q[3], q[0])) / 2;
+const shortSide = (q: Quad) => (dist(q[0], q[1]) + dist(q[2], q[3])) / 2;
+
+/** Two cards side by side: one fills half the outline, edge to edge. Art windows are inset. */
+function isHalfOfPair(c: { d: Detection; a: number }, pair: { d: Detection; a: number }): boolean {
+  const ratio = c.a / pair.a;
+  return ratio > 0.4 && ratio < 0.55 && !parallel(c.d.quad, pair.d.quad)
+    && longSide(c.d.quad) > 0.93 * shortSide(pair.d.quad);
+}
+
 /**
  * Cards contain card-shaped boxes (art, text) and groups of cards form card-shaped
  * outlines (a 3x3 binder page has exactly a card's proportions). Keep the outer
@@ -110,11 +120,13 @@ export function resolveOverlaps(found: Detection[]): Detection[] {
       if (children.some((k) => intersectionArea(k.d.quad, c.d.quad) > 0.1 * c.a)) continue;
       children.push(c);
     }
-    const covered = children.reduce((s, c) => s + c.a, 0) / item.a;
-    const upright = children.filter((c) => parallel(c.d.quad, item.d.quad));
-    const similar = children.length >= 2 && children[children.length - 1].a > 0.6 * children[0].a;
+    const peers = children.filter((c) => c.a > 0.6 * children[0].a);
+    const covered = peers.reduce((s, c) => s + c.a, 0) / item.a;
+    const upright = peers.filter((c) => parallel(c.d.quad, item.d.quad));
+    const similar = peers.length >= 2;
     // Art plus text box can cover ~65% of one card; touching cards fill nearly all of their outline.
     if (similar && (covered > 0.8 || upright.length >= 3)) return; // a group: its members follow
+    if (children.some((c) => isHalfOfPair(c, item))) return; // a pair where only one card was seen clearly
     kept.push(item);
   });
   return kept.map((k) => k.d);

@@ -139,7 +139,8 @@ export class Overlay {
     const wChance = ctx.measureText(chance).width;
     ctx.font = thin;
     const wRest = ctx.measureText(rest).width;
-    const pad = 9 * k, bw = Math.max(wPrice, wChance + wRest) + pad * 2, bh = 50 * k;
+    const tick = s.saved ? 20 * k : 0; // room for the saved mark beside the price
+    const pad = 9 * k, bw = Math.max(wPrice + tick, wChance + wRest) + pad * 2, bh = 50 * k;
     const cx = (q[0].x + q[2].x) / 2, bottom = Math.max(...q.map((p) => p.y));
     const x = clamp(cx - bw / 2, 6, w - bw - 6);
     let y = clamp(bottom - bh - 8 * k, 6, h - bh - 6);
@@ -148,6 +149,9 @@ export class Overlay {
       if (x > r.right + 6 || x + bw < r.left - 6 || y > r.bottom + 6 || y + bh < r.top - 6) continue;
       y = r.top > h / 2 ? r.top - bh - 8 : r.bottom + 8;
     }
+    // A card leaving the screen loses its label, rather than having it land on a neighbour.
+    const top = Math.min(...q.map((p) => p.y));
+    if (y < top - bh / 2 || y + bh > bottom + bh / 2) return;
 
     ctx.globalAlpha = s.opacity;
     ctx.fillStyle = "rgba(10, 11, 14, 0.86)";
